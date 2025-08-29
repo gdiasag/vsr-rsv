@@ -2,8 +2,12 @@ use std::collections::{HashMap, VecDeque};
 
 use tracing::trace;
 
-use crate::types::{
-    Commit, Event, GetStateRequest, Message, NewState, Prepare, PrepareOk, Reply, Request, Status,
+use crate::{
+    state_machine::StateMachine,
+    types::{
+        Commit, Event, GetStateRequest, Message, NewState, Prepare, PrepareOk, Reply, Request,
+        Status,
+    },
 };
 
 struct Replica {
@@ -20,15 +24,19 @@ struct Replica {
     log: Vec<Request>,
     /// Replies for each client's latest [`Request`].
     client_table: HashMap<u64, Reply>,
+    state_machine: Box<dyn StateMachine>,
     /// Used by the primary to manage [`PrepareOk`] messages for [`Self::op`],
-    acks: HashMap<u64, u64>,
+    acks: HashMap<u64, usize>,
     /// Submission queue for every [`Event`] emitted by this replica.
     events: VecDeque<Event>,
 }
 
 impl Replica {
-    pub fn new(id: u64, peer_ids: Vec<u64>) -> Replica {
-        Replica {
+    pub fn new<S>(id: u64, peer_ids: Vec<u64>, state_machine: S) -> Self
+    where
+        S: StateMachine + 'static,
+    {
+        Self {
             id,
             peer_ids,
             status: Status::Normal,
@@ -37,6 +45,7 @@ impl Replica {
             commit: 0,
             log: Vec::with_capacity(16),
             client_table: HashMap::with_capacity(16),
+            state_machine: Box::new(state_machine),
             acks: HashMap::with_capacity(16),
             events: VecDeque::with_capacity(16),
         }
@@ -117,11 +126,56 @@ impl Replica {
         for op in self.commit..prepare.commit {
             self.commit_op(op);
         }
+        let prepare_ok = PrepareOk {
+            backup: self.id,
+            view: prepare.view,
+            op: prepare.op,
+        };
+        // FIXME: Broadcasting for simplicity. should only be sent to primay.
+        for peer_id in &self.peer_ids {
+            trace!(peer_id, "sending PrepareOk message");
+            self.events.push_back({
+                let msg = Message::PrepareOk(prepare_ok.clone());
+                Event::Send(*peer_id, msg)
+            });
+        }
     }
 
-    fn on_prepare_ok(&mut self, msg: PrepareOk) {}
+    fn on_prepare_ok(&mut self, prepare_ok: PrepareOk) {
+        if self.status != Status::Normal || self.is_primary() {
+            return;
+        }
+        assert_eq!(self.view, prepare_ok.view);
+        // The call to `unwrap` here is safe since the primary always
+        // acknowledges a request after receiving it.
+        let acks = self.acks.get_mut(&prepare_ok.op).unwrap();
+        *acks += 1;
+        // If we have not received a quorum of `PrepareOk` messages, bail.
+        if *acks < self.quorum() {
+            return;
+        }
+        let reply = self.commit_op(prepare_ok.op);
 
-    fn on_commit(&mut self, msg: Commit) {}
+        self.events
+            .push_back(Event::Send(reply.client_id, Message::Reply(reply)));
+    }
+
+    fn on_commit(&mut self, commit: Commit) {
+        if self.status != Status::Normal {
+            return;
+        }
+        if commit.view < self.view {
+            return;
+        }
+        if !self.has_latest_state(commit.view, commit.commit) {
+            self.initiate_state_transfer(commit.view);
+            return;
+        }
+
+        for op in self.commit..commit.commit {
+            self.commit_op(op);
+        }
+    }
 
     fn on_start_view_change(&mut self, view: u64) {
         todo!()
@@ -181,13 +235,28 @@ impl Replica {
         self.events.push_back(Event::GetState(self.id, request));
     }
 
-    fn commit_op(&mut self, op: u64) {
-        // Execute the operation by performing the up-call to the service code,
-        // increment [`Self::commit`], update the client's entry in the client
-        // table and *do not* send a reply to the client.
-        let request = &self.log[op as usize];
-        // TODO: Choose a way to apply operations.
+    /// Executes the operation by performing the up-call to the service code,
+    /// increments [`Self::commit`] and updates the client's entry in
+    /// [`Self::client_table`].
+    fn commit_op(&mut self, op: u64) -> Reply {
+        let &Request {
+            id,
+            operation,
+            client_id,
+        } = &self.log[op as usize];
+
+        let result = self.state_machine.apply(operation);
+
+        let reply = Reply {
+            client_id,
+            request_id: id,
+            view: self.view,
+            result,
+        };
+        self.client_table.insert(client_id, reply.clone());
         self.commit += 1;
+
+        reply
     }
 }
 
@@ -207,5 +276,9 @@ impl Replica {
     // the replica configuration (from the paper).
     fn is_primary(&self) -> bool {
         self.id == self.view
+    }
+
+    fn quorum(&self) -> usize {
+        (self.peer_ids.len() / 2) + 1
     }
 }
