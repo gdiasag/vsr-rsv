@@ -4,20 +4,14 @@ use std::collections::VecDeque;
 pub enum Status {
     Normal,
     ViewChange,
-    Updating,
-    Recovering,
-}
-
-pub enum Kind {
-    Primary,
-    Backup,
+    StateTransfer,
+    Recovery,
 }
 
 pub enum Event {
-    /// Any communication made by a pair of nodes.
     Send(u64, Message),
-
-    StateTransfer(u64, StateTransferRequest),
+    StartViewChange(u64),
+    GetState(u64, GetStateRequest),
 }
 
 pub enum Message {
@@ -64,13 +58,13 @@ pub struct Commit {
 }
 
 pub struct NewState {
-    pub missing_logs: VecDeque<(u64, Request)>,
+    pub missing_logs: Vec<Request>,
     pub view: u64,
     pub op: u64,
     pub commit: u64,
 }
 
-pub struct StateTransferRequest {
+pub struct GetStateRequest {
     /// Sender view number.
     pub view: u64,
     /// Sender operation number.

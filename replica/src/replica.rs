@@ -3,44 +3,48 @@ use std::collections::{HashMap, VecDeque};
 use tracing::trace;
 
 use crate::types::{
-    Commit, Event, Kind, Message, NewState, Prepare, PrepareOk, Reply, Request,
-    StateTransferRequest, Status,
+    Commit, Event, GetStateRequest, Message, NewState, Prepare, PrepareOk, Reply, Request, Status,
 };
 
 struct Replica {
     id: u64,
     peer_ids: Vec<u64>,
-    status: Status,
-    kind: Kind,
 
+    status: Status,
     view: u64,
+    /// Internal identifier for incoming requests.
     op: u64,
+    /// Most recently committed [`Self::op`].
     commit: u64,
-    // Maybe switch to `Vec` for the sake of presentation.
-    log: VecDeque<(u64, Request)>,
+    /// Requests received so far.
+    log: Vec<Request>,
+    /// Replies for each client's latest [`Request`].
     client_table: HashMap<u64, Reply>,
-    events: Vec<Event>,
+    /// Used by the primary to manage [`PrepareOk`] messages for [`Self::op`],
+    acks: HashMap<u64, u64>,
+    /// Submission queue for every [`Event`] emitted by this replica.
+    events: VecDeque<Event>,
 }
 
 impl Replica {
-    fn new(id: u64, peer_ids: Vec<u64>) -> Replica {
+    pub fn new(id: u64, peer_ids: Vec<u64>) -> Replica {
         Replica {
             id,
             peer_ids,
             status: Status::Normal,
-            kind: Kind::Backup,
             view: 0,
             op: 0,
             commit: 0,
-            log: VecDeque::with_capacity(16),
+            log: Vec::with_capacity(16),
             client_table: HashMap::with_capacity(16),
-            events: Vec::with_capacity(16),
+            acks: HashMap::with_capacity(16),
+            events: VecDeque::with_capacity(16),
         }
     }
 
     fn on_event(&mut self, event: Event) {
         match event {
-            Event::Send(_, msg) => match msg {
+            Event::Send(_dest, msg) => match msg {
                 Message::Request(m) => self.on_request(m),
                 Message::Prepare(m) => self.on_prepare(m),
                 Message::PrepareOk(m) => self.on_prepare_ok(m),
@@ -49,7 +53,8 @@ impl Replica {
                 // Replies are only ever sent to clients.
                 _ => unreachable!(),
             },
-            Event::StateTransfer(src, ctx) => self.on_state_transfer(src, ctx),
+            Event::StartViewChange(view) => self.on_start_view_change(view),
+            Event::GetState(src, ctx) => self.on_get_state(src, ctx),
         }
     }
 
@@ -62,15 +67,14 @@ impl Replica {
                 trace!("invalid id for client request: {}", request.id);
                 return;
             } else if request.id == reply.request_id {
-                self.events.push({
+                self.events.push_back({
                     let reply = Message::Reply(reply.clone());
                     Event::Send(request.client_id, reply)
                 });
                 return;
             }
         };
-        self.op += 1;
-        self.log.push_back((self.op, request.clone()));
+        self.append_log_entry(request.clone());
 
         let prepare = Prepare {
             request,
@@ -81,7 +85,7 @@ impl Replica {
 
         for peer_id in &self.peer_ids {
             trace!(peer_id, "sending Prepare message");
-            self.events.push({
+            self.events.push_back({
                 let msg = Message::Prepare(prepare.clone());
                 Event::Send(*peer_id, msg)
             });
@@ -89,6 +93,9 @@ impl Replica {
     }
 
     fn on_prepare(&mut self, prepare: Prepare) {
+        if self.status != Status::Normal {
+            return;
+        }
         // Replicas only process normal protocol messages containing a view and
         // op number that matches the one they know. If the sender is behind,
         // the receiver drops the message. If the sender is ahead, the replica
@@ -97,75 +104,108 @@ impl Replica {
             return;
         }
         if !self.has_latest_state(prepare.view, prepare.op) {
-            self.request_state_transfer(prepare.view);
+            self.initiate_state_transfer(prepare.view);
+            return;
+        }
+        // A backup *won't* accept prepares until it has entries for all earlier
+        // requests in its log.
+        assert_eq!(self.op + 1, prepare.op);
+        // When a backup learns of a commit, it waits until it has the request
+        // in its log and until it has executed all earlier operations.
+        self.append_log_entry(prepare.request);
+
+        for op in self.commit..prepare.commit {
+            self.commit_op(op);
         }
     }
 
     fn on_prepare_ok(&mut self, msg: PrepareOk) {}
 
-    fn on_reply(&mut self, msg: Reply) {}
-
     fn on_commit(&mut self, msg: Commit) {}
 
-    fn on_state_transfer(&mut self, src: u64, request: StateTransferRequest) {
+    fn on_start_view_change(&mut self, view: u64) {
+        todo!()
+    }
+
+    fn on_get_state(&mut self, src: u64, request: GetStateRequest) {
         if self.status != Status::Normal || self.view != request.view {
             return;
         }
+        let missing_logs = self.log[(request.op as usize)..].to_vec();
 
-        let missing_logs: VecDeque<_> = self
-            .log
-            .iter()
-            .filter(|(op, _)| *op > request.op)
-            .cloned()
-            .collect();
-
-        let reply = NewState {
+        let state = NewState {
             missing_logs,
             view: self.view,
             op: self.op,
             commit: self.commit,
         };
-
-        self.events.push(Event::Send(src, Message::NewState(reply)));
+        self.events
+            .push_back(Event::Send(src, Message::NewState(state)));
     }
 
     fn on_new_state(&mut self, state: NewState) {
-        self.status = Status::Normal;
-        self.view = state.view;
-        self.op = state.op;
-        self.commit = state.commit;
+        // The replica may have already been updated.
+        if self.status != Status::StateTransfer {
+            return;
+        }
+        assert_eq!(self.view, state.view);
 
-        self.log.extend(state.missing_logs);
+        for entry in state.missing_logs {
+            self.append_log_entry(entry);
+        }
+        assert_eq!(self.op, state.op);
+
+        self.status = Status::Normal;
+        self.commit = state.commit;
     }
 
-    fn request_state_transfer(&mut self, view: u64) {
-        self.status = Status::Updating;
-        // A node may have gotten behind others if it is missing requests in its
-        // *current view*, or has encountered a later one. In the former, it only
-        // needs to learn about requests after its op number. In the latter it
-        // needs to learn the ones after the latest committed request in its log.
+    fn initiate_state_transfer(&mut self, view: u64) {
+        self.status = Status::StateTransfer;
+        // A backup node may have gotten behind others in two cases:
+        //
+        // 1. If it is missing requests in its current view.
+        // 2. If it encountered a later view.
+        //
+        // In the former, it needs to learn about requests after its op number.
+        // In the latter, it needs to learn the ones after the latest committed
+        // request in its log.
         if self.view < view {
             self.op = self.commit;
 
-            self.log.retain(|(op, _)| *op > self.op);
+            self.log.truncate((self.op + 1) as usize);
         }
-        let request = StateTransferRequest {
+        let request = GetStateRequest {
             view: self.view,
             op: self.op,
         };
+        self.events.push_back(Event::GetState(self.id, request));
+    }
 
-        self.events.push(Event::StateTransfer(self.id, request));
+    fn commit_op(&mut self, op: u64) {
+        // Execute the operation by performing the up-call to the service code,
+        // increment [`Self::commit`], update the client's entry in the client
+        // table and *do not* send a reply to the client.
+        let request = &self.log[op as usize];
+        // TODO: Choose a way to apply operations.
+        self.commit += 1;
     }
 }
 
 impl Replica {
+    fn append_log_entry(&mut self, entry: Request) {
+        self.log.push(entry);
+        self.op += 1;
+    }
+
     fn has_latest_state(&self, view: u64, op: u64) -> bool {
         assert_eq!(self.status, Status::Normal);
 
-        self.view == view && self.op == op
+        self.view == view && (self.op + 1) == op
     }
-
+    // TODO: A view does not correspond to which replica ID is currently the
+    // primary. It is constantly incrementing, and can be used as an index to
+    // the replica configuration (from the paper).
     fn is_primary(&self) -> bool {
-        matches!(self.kind, Kind::Primary)
+        self.id == self.view
     }
 }

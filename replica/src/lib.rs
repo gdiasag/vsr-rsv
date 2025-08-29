@@ -1,3 +1,3 @@
-mod message_bus;
 mod replica;
+mod state_machine;
 mod types;
