@@ -25,4 +25,5 @@
 
 pub mod rng;
 pub mod shrink;
+pub mod state_transfer;
 pub mod view_change;
