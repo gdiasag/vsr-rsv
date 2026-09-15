@@ -38,16 +38,20 @@ cargo build --release -q -p vsr-schedule -p vsr-replay --examples || exit 1
 
 # Runs one arm, printing "caught (detail)" or "missed".
 run_replay() {   # $1 = view-change|state-transfer
-    local prefix example end
+    local prefix example end fixture_test
     case "$1" in
-        view-change)    prefix="$REPLAY_VC"; example=replay;    end=ReceiveSV ;;
-        state-transfer) prefix="$REPLAY_ST"; example=replay-st; end=ReceiveNewState ;;
+        view-change)
+            prefix="$REPLAY_VC"; example=replay; end=ReceiveSV
+            fixture_test=replay_test ;;
+        state-transfer)
+            prefix="$REPLAY_ST"; example=replay-st; end=ReceiveNewState
+            fixture_test=state_transfer_replay_test ;;
     esac
     if [ -z "$prefix" ]; then
-        # No full suite given: the committed fixtures are a real, if
-        # smaller, generated suite and keep the matrix runnable anywhere.
-        if cargo test --release -q -p vsr-replay --test "${1//-/_}_replay_test" \
-             >/dev/null 2>&1 || cargo test --release -q -p vsr-replay --test replay_test >/dev/null 2>&1
+        # No full suite given. The committed fixtures are a real, if
+        # smaller, generated suite, so the matrix stays runnable anywhere;
+        # set REPLAY_VC / REPLAY_ST to a generated prefix for the full one.
+        if cargo test --release -q -p vsr-replay --test "$fixture_test" >/dev/null 2>&1
         then echo "missed"; else echo "caught (fixture)"; fi
         return
     fi
