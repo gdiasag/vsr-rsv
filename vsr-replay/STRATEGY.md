@@ -305,11 +305,12 @@ Raising it to seven reaches state transfer — the fourth row — and covers
 against 17 GB of RAM. So the lever that best controls state explosion is
 also the one that suppresses the behaviour under test, and the threshold
 is sharp rather than gradual: at four, no amount of generation reaches the
-sub-protocol; at seven, 0.006% of steps do.
+sub-protocol; at seven, 0.0115% of them do.
 
 That last number is worth sitting with. Ten million generated steps, and
 the sub-protocol the specification exists to describe accounts for 1,230
-of them. Edge coverage spends its budget where the graph is widest, not
+of them — 652 `SendGetState`, 422 `ReceiveGetState`, 156
+`ReceiveNewState`. Edge coverage spends its budget where the graph is widest, not
 where the protocol is most interesting, and there is nothing in the method
 that steers it otherwise. A coverage number from a bounded model says as
 much about the bound as about the implementation.

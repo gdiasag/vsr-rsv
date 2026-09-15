@@ -139,7 +139,7 @@ bounds interact with the protocol in ways worth reporting:
   replica accumulates five permanently-undelivered messages before its
   `GetState`; below that the branch is pruned and `SendGetState` is
   unreachable at any scale. Above it, the sub-protocol accounts for 1,230
-  of 10,688,628 generated steps — 0.006%. Edge coverage spends its budget
+  of 10,688,628 generated steps — 0.0115%. Edge coverage spends its budget
   where the graph is widest, not where the protocol is interesting.
 - **The lever that best controls state explosion is the one that
   suppresses the behaviour under test.** That is not a comfortable
