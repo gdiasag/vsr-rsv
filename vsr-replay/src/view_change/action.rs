@@ -69,19 +69,54 @@ pub type Op = String;
 /// arguments TLC did not record, recovered from the state diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpecAction {
-    ReceiveClientRequest { replica: ReplicaId, operation: Op },
-    ReceivePrepareMsg { replica: ReplicaId, msg: PrepareMsg<Op> },
-    ReceivePrepareOkMsg { replica: ReplicaId, msg: PrepareOkMsg },
-    ExecuteOp { replica: ReplicaId },
-    TimerSendSVC { replica: ReplicaId },
-    ReceiveHigherSVC { replica: ReplicaId, msg: StartViewChangeMsg },
-    ReceiveMatchingSVC { replica: ReplicaId, msg: StartViewChangeMsg },
-    ResendSVC { replica: ReplicaId, peer: ReplicaId },
-    SendDVC { replica: ReplicaId },
-    ReceiveHigherDVC { replica: ReplicaId, msg: DoViewChangeMsg<Op> },
-    ReceiveMatchingDVC { replica: ReplicaId, msg: DoViewChangeMsg<Op> },
-    SendSV { replica: ReplicaId },
-    ReceiveSV { replica: ReplicaId, msg: StartViewMsg<Op> },
+    ReceiveClientRequest {
+        replica: ReplicaId,
+        operation: Op,
+    },
+    ReceivePrepareMsg {
+        replica: ReplicaId,
+        msg: PrepareMsg<Op>,
+    },
+    ReceivePrepareOkMsg {
+        replica: ReplicaId,
+        msg: PrepareOkMsg,
+    },
+    ExecuteOp {
+        replica: ReplicaId,
+    },
+    TimerSendSVC {
+        replica: ReplicaId,
+    },
+    ReceiveHigherSVC {
+        replica: ReplicaId,
+        msg: StartViewChangeMsg,
+    },
+    ReceiveMatchingSVC {
+        replica: ReplicaId,
+        msg: StartViewChangeMsg,
+    },
+    ResendSVC {
+        replica: ReplicaId,
+        peer: ReplicaId,
+    },
+    SendDVC {
+        replica: ReplicaId,
+    },
+    ReceiveHigherDVC {
+        replica: ReplicaId,
+        msg: DoViewChangeMsg<Op>,
+    },
+    ReceiveMatchingDVC {
+        replica: ReplicaId,
+        msg: DoViewChangeMsg<Op>,
+    },
+    SendSV {
+        replica: ReplicaId,
+    },
+    ReceiveSV {
+        replica: ReplicaId,
+        msg: StartViewMsg<Op>,
+    },
 }
 
 impl SpecAction {
@@ -165,7 +200,11 @@ pub struct RecoverError {
 
 impl fmt::Display for RecoverError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "cannot recover parameters for {}: {}", self.action, self.reason)
+        write!(
+            f,
+            "cannot recover parameters for {}: {}",
+            self.action, self.reason
+        )
     }
 }
 
@@ -610,7 +649,10 @@ mod tests {
         let action = recover("ReceiveHigherSVC", &a, &b).unwrap();
         match action {
             SpecAction::ReceiveHigherSVC { replica, msg } => {
-                assert_eq!(replica, 1, "the consumed SVC's dest, agreeing with rep_view_number");
+                assert_eq!(
+                    replica, 1,
+                    "the consumed SVC's dest, agreeing with rep_view_number"
+                );
                 assert_eq!(msg.source, 2);
                 assert_eq!(msg.view_number, 2);
             }

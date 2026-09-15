@@ -145,27 +145,52 @@ impl World {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Divergence {
-    ActionNotEnabled { action: String },
-    MessageNotInBag { message: TlaValue },
-    MessageNotPending { message: TlaValue },
-    StateMismatch { var: String, expected: String, actual: String },
-    Unrecoverable { reason: String },
+    ActionNotEnabled {
+        action: String,
+    },
+    MessageNotInBag {
+        message: TlaValue,
+    },
+    MessageNotPending {
+        message: TlaValue,
+    },
+    StateMismatch {
+        var: String,
+        expected: String,
+        actual: String,
+    },
+    Unrecoverable {
+        reason: String,
+    },
 }
 
 impl fmt::Display for Divergence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Divergence::ActionNotEnabled { action } => {
-                write!(f, "the spec fires {action} here, but the implementation's guard rejects it")
+                write!(
+                    f,
+                    "the spec fires {action} here, but the implementation's guard rejects it"
+                )
             }
             Divergence::MessageNotInBag { message } => {
-                write!(f, "path consumes a message the implementation never sent: {message}")
+                write!(
+                    f,
+                    "path consumes a message the implementation never sent: {message}"
+                )
             }
             Divergence::MessageNotPending { message } => {
                 write!(f, "path consumes an already-delivered message: {message}")
             }
-            Divergence::StateMismatch { var, expected, actual } => {
-                write!(f, "{var} diverged\n    spec: {expected}\n    impl: {actual}")
+            Divergence::StateMismatch {
+                var,
+                expected,
+                actual,
+            } => {
+                write!(
+                    f,
+                    "{var} diverged\n    spec: {expected}\n    impl: {actual}"
+                )
             }
             Divergence::Unrecoverable { reason } => write!(f, "{reason}"),
         }
@@ -247,7 +272,9 @@ impl Replay {
                 replica.status == Status::StateTransfer && before != Status::StateTransfer
             }
             other => {
-                let msg = other.consumed().expect("every remaining action is a receive");
+                let msg = other
+                    .consumed()
+                    .expect("every remaining action is a receive");
                 self.world.discard(id, &msg)?;
                 let replica = self.world.replicas.get_mut(&id).unwrap();
                 replica.step_deliver(&mut transport, msg)
@@ -284,8 +311,12 @@ impl Replay {
             if want != got {
                 return Err(Divergence::StateMismatch {
                     var: (*var).to_string(),
-                    expected: want.map(ToString::to_string).unwrap_or_else(|| "<absent>".into()),
-                    actual: got.map(ToString::to_string).unwrap_or_else(|| "<absent>".into()),
+                    expected: want
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "<absent>".into()),
+                    actual: got
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "<absent>".into()),
                 });
             }
         }
@@ -473,7 +504,12 @@ fn offset_log_to_tla(log: &[vsr_state_transfer::LogEntry<Op>], first_op: u64) ->
     TlaValue::Function(
         log.iter()
             .enumerate()
-            .map(|(i, e)| (TlaValue::Int(first_op as i64 + i as i64), log_entry_to_tla(e)))
+            .map(|(i, e)| {
+                (
+                    TlaValue::Int(first_op as i64 + i as i64),
+                    log_entry_to_tla(e),
+                )
+            })
             .collect(),
     )
 }
@@ -575,7 +611,11 @@ mod tests {
         world.send(1, &msg);
         world.send(2, &msg);
         assert_eq!(world.bag.len(), 1, "one AnyDest entry, not one per peer");
-        assert_eq!(*world.bag.values().next().unwrap(), 1, "SendOnce, not incremented");
+        assert_eq!(
+            *world.bag.values().next().unwrap(),
+            1,
+            "SendOnce, not incremented"
+        );
         let (key, _) = world.bag.iter().next().unwrap();
         assert_eq!(key.field("dest").unwrap().as_name(), Some("AnyDest"));
     }
@@ -599,10 +639,17 @@ mod tests {
     #[test]
     fn new_state_log_renders_with_its_real_domain() {
         let entries = vec![
-            vsr_state_transfer::LogEntry { operation: "v1".to_string() },
-            vsr_state_transfer::LogEntry { operation: "v2".to_string() },
+            vsr_state_transfer::LogEntry {
+                operation: "v1".to_string(),
+            },
+            vsr_state_transfer::LogEntry {
+                operation: "v2".to_string(),
+            },
         ];
-        assert!(matches!(offset_log_to_tla(&entries, 3), TlaValue::Function(_)));
+        assert!(matches!(
+            offset_log_to_tla(&entries, 3),
+            TlaValue::Function(_)
+        ));
         assert!(matches!(offset_log_to_tla(&entries, 1), TlaValue::Tuple(_)));
         assert_eq!(
             offset_log_to_tla(&entries, 3).to_string(),

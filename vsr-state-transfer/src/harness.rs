@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 
 use crate::message::Message;
 use crate::replica::Replica;
-use crate::types::{majority, OpNumber, ReplicaId, Status};
 use crate::transport::Transport;
+use crate::types::{majority, OpNumber, ReplicaId, Status};
 
 struct Envelope<Op> {
     to: ReplicaId,
@@ -45,7 +45,7 @@ impl<Op> Transport<Message<Op>> for QueueTransport<Op> {
 
 /// Several replicas plus the messages in flight between them.
 pub struct Cluster<Op> {
-    pub replicas: BTreeMap<ReplicaId, Replica<Op>>,
+    pub replicas: Replicas<Op>,
     transport: QueueTransport<Op>,
     /// Replicas that will not receive deliveries. Stands in for the
     /// *scenario* the spec's `no_progress` variable creates (a minority
@@ -58,7 +58,7 @@ pub struct Cluster<Op> {
 impl<Op: Clone> Cluster<Op> {
     /// `Init` for `replica_count` replicas with ids `1..=replica_count`.
     pub fn new(replica_count: u32) -> Self {
-        let mut replicas = BTreeMap::new();
+        let mut replicas = Replicas::new();
         for id in 1..=replica_count {
             let peers: Vec<ReplicaId> = (1..=replica_count).filter(|&p| p != id).collect();
             replicas.insert(id, Replica::new(id, replica_count, peers));
@@ -140,8 +140,8 @@ impl<Op: Clone> Cluster<Op> {
     where
         Op: PartialEq,
     {
-        no_log_divergence(self)?;
-        commit_number_never_higher_than_op_number(self)?;
+        no_log_divergence(&self.replicas)?;
+        commit_number_never_higher_than_op_number(&self.replicas)?;
         Ok(())
     }
 }
@@ -149,6 +149,14 @@ impl<Op: Clone> Cluster<Op> {
 // ----------------------------------------------------------------------
 // Invariants
 // ----------------------------------------------------------------------
+//
+// These take the replica map rather than a [`Cluster`], so that any driver
+// can use them — the spec's `INV`s are properties of a set of replicas, not
+// of this module's particular test harness.
+
+/// Every replica, keyed by id: what a [`Cluster`] holds, and the only thing
+/// the invariants below need.
+pub type Replicas<Op> = BTreeMap<ReplicaId, Replica<Op>>;
 
 /// `NoLogDivergence`: no two replicas hold different entries at an op
 /// number both have committed.
@@ -157,8 +165,8 @@ impl<Op: Clone> Cluster<Op> {
 /// its `VR_INC_RESEND.tla` counterpart carries; those are redundant given
 /// [`commit_number_never_higher_than_op_number`], and the bounds check here
 /// is the Rust equivalent of the same reasoning.
-pub fn no_log_divergence<Op: PartialEq>(cluster: &Cluster<Op>) -> Result<(), String> {
-    let reps: Vec<&Replica<Op>> = cluster.replicas.values().collect();
+pub fn no_log_divergence<Op: PartialEq>(replicas: &Replicas<Op>) -> Result<(), String> {
+    let reps: Vec<&Replica<Op>> = replicas.values().collect();
     for i in 0..reps.len() {
         for j in (i + 1)..reps.len() {
             let (r1, r2) = (reps[i], reps[j]);
@@ -185,8 +193,10 @@ pub fn no_log_divergence<Op: PartialEq>(cluster: &Cluster<Op>) -> Result<(), Str
 /// of a commit beyond the ops it actually holds. This is the invariant most
 /// directly at risk from state transfer, since `ReceiveNewState` writes
 /// `rep_op_number` and `rep_commit_number` together from a peer's values.
-pub fn commit_number_never_higher_than_op_number<Op>(cluster: &Cluster<Op>) -> Result<(), String> {
-    for r in cluster.replicas.values() {
+pub fn commit_number_never_higher_than_op_number<Op>(
+    replicas: &Replicas<Op>,
+) -> Result<(), String> {
+    for r in replicas.values() {
         if r.commit_number > r.op_number {
             return Err(format!(
                 "replica {} has commit_number {} > op_number {}",
@@ -203,13 +213,12 @@ pub fn commit_number_never_higher_than_op_number<Op>(cluster: &Cluster<Op>) -> R
 /// (see [`crate::replica::Committed`]). Callers pass an op
 /// number they observed commit.
 pub fn acknowledged_write_on_majority<Op>(
-    cluster: &Cluster<Op>,
+    replicas: &Replicas<Op>,
     op_number: OpNumber,
 ) -> Result<(), String> {
-    let n = cluster.replicas.len() as u32;
+    let n = replicas.len() as u32;
     let needed = majority(n);
-    let have = cluster
-        .replicas
+    let have = replicas
         .values()
         .filter(|r| (op_number as usize) <= r.log.len())
         .count() as u32;

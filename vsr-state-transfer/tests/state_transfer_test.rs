@@ -6,9 +6,7 @@
 //! `MAPPING.md` §5, this is evidence about particular executions, not the
 //! exhaustive guarantee TLC provides for the spec itself.
 
-use vsr_state_transfer::harness::{
-    acknowledged_write_on_majority, in_state_transfer, Cluster,
-};
+use vsr_state_transfer::harness::{acknowledged_write_on_majority, in_state_transfer, Cluster};
 use vsr_state_transfer::Status;
 
 /// Baseline: normal-case replication still works in this spec's variant
@@ -23,7 +21,7 @@ fn normal_operation_replicates_and_commits() {
     cluster.drain();
 
     cluster.check_invariants().unwrap();
-    assert!(acknowledged_write_on_majority(&cluster, 1).is_ok());
+    assert!(acknowledged_write_on_majority(&cluster.replicas, 1).is_ok());
     assert_eq!(cluster.replicas[&1].commit_number, 1);
     for r in cluster.replicas.values() {
         assert_eq!(r.log.len(), 1, "replica {} should hold the op", r.id);
@@ -69,7 +67,11 @@ fn lagging_backup_catches_up_via_state_transfer() {
     cluster.check_invariants().unwrap();
 
     assert_eq!(cluster.replicas[&2].view_number, 2);
-    assert_eq!(cluster.replicas[&2].status, Status::Normal, "SendSV completed");
+    assert_eq!(
+        cluster.replicas[&2].status,
+        Status::Normal,
+        "SendSV completed"
+    );
     assert_eq!(cluster.replicas[&1].view_number, 2);
     assert_eq!(cluster.replicas[&3].view_number, 1, "still isolated");
 
@@ -85,7 +87,11 @@ fn lagging_backup_catches_up_via_state_transfer() {
     let r3 = &cluster.replicas[&3];
     assert_eq!(r3.status, Status::Normal, "state transfer finished");
     assert_eq!(r3.view_number, 2, "adopted the view from NewState");
-    assert!(r3.op_number >= 3, "caught up past the gap, got {}", r3.op_number);
+    assert!(
+        r3.op_number >= 3,
+        "caught up past the gap, got {}",
+        r3.op_number
+    );
     assert!(!in_state_transfer(&cluster, 3));
 
     // Prefixes must agree with the primary.

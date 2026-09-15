@@ -1,0 +1,12 @@
+[package]
+name = "vsr-schedule"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The hand-written testing strategy: drives either VSR port through adversarial delivery schedules -- reordering, loss, duplication -- and checks the specifications' declared invariants plus convergence, shrinking any failure to a minimal message sequence."
+
+[dependencies]
+vsr-view-change = { path = "../vsr-view-change" }
+vsr-state-transfer = { path = "../vsr-state-transfer" }
+
+[dev-dependencies]

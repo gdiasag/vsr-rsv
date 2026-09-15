@@ -472,12 +472,29 @@ would exercise them.
 
 ## Coverage gaps that are properties of the model, not the tooling
 
-`ResendSVC` never appears in any generated view-change suite: no
-`StartViewChange` is ever lost in a bounded run, so `RequiresResend` is
-never satisfied and TLC never generates the edge. No amount of replaying
-will exercise it, and the only way to would be a model that drops
-messages. `tests/replay_test.rs` asserts exactly this gap, so the day a
-model covers it, the test notices.
+`ResendSVC` never appears in any view-change suite generated so far, and
+the reason is worth working out rather than guessing at, because it is not
+the obvious one. Its guard is
+
+```tla
+RequiresResend(r, peer) ==
+    /\ ~\E m : SVC, dest = peer, source = r, view = View(r), messages[m] = 1
+    /\ ~\E m : SVC, dest = r, source = peer, view = View(r)
+```
+
+— r's own `StartViewChange` to `peer` must already have been *delivered*,
+and `peer` must never have sent one back at that view. The second conjunct
+is the hard one. A peer that reaches `ViewChange` at view `V`, by any
+route, broadcasts its own SVC at `V`. The only way it consumes r's SVC
+without answering at `V` is `ReceiveHigherSVC` while **two or more views
+behind**: increment mode moves it to `View(peer) + 1`, which is still below
+`V`, so it answers at the wrong view and the conjunct holds.
+
+So `ResendSVC` needs a view spread of at least two — which
+`StartViewOnTimerLimit = 1` makes impossible, since views then only ever
+span `{1, 2}`. It is not about message loss at all. `SVOTL = 2` should
+reach it, and `tests/replay_test.rs` asserts the gap by name so that the
+day a model covers it, the test says so.
 
 That is the general shape of the thing: **a generated suite covers what the
 bounded model reaches, and nothing else.** With `Values = {}` the four

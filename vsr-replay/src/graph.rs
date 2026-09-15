@@ -100,13 +100,26 @@ impl TestPath {
 pub enum LoadError {
     Io(std::io::Error),
     /// A `.node` line that did not split into an id and a label.
-    MalformedNode { line: usize, text: String },
+    MalformedNode {
+        line: usize,
+        text: String,
+    },
     /// A `.edge` line with an even number of tokens, i.e. one that does not
     /// alternate state/action/state.
-    MalformedEdge { line: usize, tokens: usize },
+    MalformedEdge {
+        line: usize,
+        tokens: usize,
+    },
     /// A `.edge` line referencing a state id absent from the `.node` file.
-    UnknownState { line: usize, id: StateId },
-    Parse { line: usize, id: StateId, source: ParseError },
+    UnknownState {
+        line: usize,
+        id: StateId,
+    },
+    Parse {
+        line: usize,
+        id: StateId,
+        source: ParseError,
+    },
 }
 
 impl fmt::Display for LoadError {
@@ -124,7 +137,10 @@ impl fmt::Display for LoadError {
                  state/action/state and so have an odd count"
             ),
             LoadError::UnknownState { line, id } => {
-                write!(f, ".edge line {line} references state {id}, absent from the .node file")
+                write!(
+                    f,
+                    ".edge line {line} references state {id}, absent from the .node file"
+                )
             }
             LoadError::Parse { line, id, source } => {
                 write!(f, ".node line {line} (state {id}): {source}")
@@ -163,10 +179,12 @@ impl Graph {
             if line.trim().is_empty() {
                 continue;
             }
-            let (id, label) = line.split_once(' ').ok_or_else(|| LoadError::MalformedNode {
-                line: line_no,
-                text: line.to_string(),
-            })?;
+            let (id, label) = line
+                .split_once(' ')
+                .ok_or_else(|| LoadError::MalformedNode {
+                    line: line_no,
+                    text: line.to_string(),
+                })?;
             let state = parse_state(label).map_err(|source| LoadError::Parse {
                 line: line_no,
                 id: id.to_string(),
@@ -189,7 +207,7 @@ impl Graph {
             if tokens.is_empty() {
                 continue;
             }
-            if tokens.len() % 2 == 0 {
+            if tokens.len().is_multiple_of(2) {
                 return Err(LoadError::MalformedEdge {
                     line: line_no,
                     tokens: tokens.len(),
@@ -242,7 +260,10 @@ impl Graph {
 
     /// Paths that end on `end_action`, i.e. the complete scenarios rather
     /// than the traversal prefixes.
-    pub fn complete_paths<'a>(&'a self, end_action: &'a str) -> impl Iterator<Item = &'a TestPath> + 'a {
+    pub fn complete_paths<'a>(
+        &'a self,
+        end_action: &'a str,
+    ) -> impl Iterator<Item = &'a TestPath> + 'a {
         self.paths
             .iter()
             .filter(move |p| p.final_action() == Some(end_action))

@@ -60,24 +60,65 @@ pub type Op = String;
 /// A fully-parameterised spec action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpecAction {
-    ReceiveClientRequest { replica: ReplicaId, operation: Op },
-    ReceivePrepareMsg { replica: ReplicaId, msg: PrepareMsg<Op> },
-    ReceivePrepareOkMsg { replica: ReplicaId, msg: PrepareOkMsg },
-    ExecuteOp { replica: ReplicaId },
+    ReceiveClientRequest {
+        replica: ReplicaId,
+        operation: Op,
+    },
+    ReceivePrepareMsg {
+        replica: ReplicaId,
+        msg: PrepareMsg<Op>,
+    },
+    ReceivePrepareOkMsg {
+        replica: ReplicaId,
+        msg: PrepareOkMsg,
+    },
+    ExecuteOp {
+        replica: ReplicaId,
+    },
     /// Fires *on* a `Prepare` without consuming it — the only action in
     /// either spec that leaves its trigger in the bag. `msg` is that
     /// trigger.
-    SendGetState { replica: ReplicaId, trigger: PrepareMsg<Op> },
-    ReceiveGetState { replica: ReplicaId, msg: GetStateMsg },
-    ReceiveNewState { replica: ReplicaId, msg: NewStateMsg<Op> },
-    TimerSendSVC { replica: ReplicaId },
-    ReceiveHigherSVC { replica: ReplicaId, msg: StartViewChangeMsg },
-    ReceiveMatchingSVC { replica: ReplicaId, msg: StartViewChangeMsg },
-    SendDVC { replica: ReplicaId },
-    ReceiveHigherDVC { replica: ReplicaId, msg: DoViewChangeMsg<Op> },
-    ReceiveMatchingDVC { replica: ReplicaId, msg: DoViewChangeMsg<Op> },
-    SendSV { replica: ReplicaId },
-    ReceiveSV { replica: ReplicaId, msg: StartViewMsg<Op> },
+    SendGetState {
+        replica: ReplicaId,
+        trigger: PrepareMsg<Op>,
+    },
+    ReceiveGetState {
+        replica: ReplicaId,
+        msg: GetStateMsg,
+    },
+    ReceiveNewState {
+        replica: ReplicaId,
+        msg: NewStateMsg<Op>,
+    },
+    TimerSendSVC {
+        replica: ReplicaId,
+    },
+    ReceiveHigherSVC {
+        replica: ReplicaId,
+        msg: StartViewChangeMsg,
+    },
+    ReceiveMatchingSVC {
+        replica: ReplicaId,
+        msg: StartViewChangeMsg,
+    },
+    SendDVC {
+        replica: ReplicaId,
+    },
+    ReceiveHigherDVC {
+        replica: ReplicaId,
+        msg: DoViewChangeMsg<Op>,
+    },
+    ReceiveMatchingDVC {
+        replica: ReplicaId,
+        msg: DoViewChangeMsg<Op>,
+    },
+    SendSV {
+        replica: ReplicaId,
+    },
+    ReceiveSV {
+        replica: ReplicaId,
+        msg: StartViewMsg<Op>,
+    },
 }
 
 impl SpecAction {
@@ -169,7 +210,11 @@ pub struct RecoverError {
 
 impl fmt::Display for RecoverError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "cannot recover parameters for {}: {}", self.action, self.reason)
+        write!(
+            f,
+            "cannot recover parameters for {}: {}",
+            self.action, self.reason
+        )
     }
 }
 
@@ -202,7 +247,13 @@ impl<'a> BagDelta<'a> {
         Some(BagDelta { consumed, sent })
     }
 
-    fn only(&self, which: &[&'a TlaValue], ty: &str, action: &str, verb: &str) -> Result<&'a TlaValue, RecoverError> {
+    fn only(
+        &self,
+        which: &[&'a TlaValue],
+        ty: &str,
+        action: &str,
+        verb: &str,
+    ) -> Result<&'a TlaValue, RecoverError> {
         let mut matching = which
             .iter()
             .filter(|m| m.field("type").and_then(TlaValue::as_name) == Some(ty));
@@ -622,7 +673,9 @@ fn log_from_tla(
                 })
                 .collect()
         }
-        other => Err(err(format!("`log` is neither a sequence nor a function: {other}"))),
+        other => Err(err(format!(
+            "`log` is neither a sequence nor a function: {other}"
+        ))),
     }
 }
 
@@ -699,7 +752,8 @@ mod tests {
 
     #[test]
     fn an_action_only_in_the_other_spec_has_no_rule_here() {
-        let a = crate::tla::parse_state("/\\ messages = <<>>\\n/\\ rep_view_number = <<1, 1, 1>>").unwrap();
+        let a = crate::tla::parse_state("/\\ messages = <<>>\\n/\\ rep_view_number = <<1, 1, 1>>")
+            .unwrap();
         let err = recover("ResendSVC", &a, &a).unwrap_err();
         assert!(err.reason.contains("no recovery rule"), "{err}");
     }

@@ -73,7 +73,7 @@ impl<Op> Transport<Message<Op>> for QueueTransport<Op> {
 /// (`<<rep_status, rep_log, ..., messages>>`) that a test needs to drive
 /// and inspect a whole run.
 pub struct Cluster<Op> {
-    pub replicas: BTreeMap<ReplicaId, Replica<Op>>,
+    pub replicas: Replicas<Op>,
     transport: QueueTransport<Op>,
     /// Replicas that will not receive deliveries. Stands in for the
     /// *scenario* the spec's `no_progress` variable creates (a minority
@@ -86,7 +86,7 @@ pub struct Cluster<Op> {
 impl<Op: Clone> Cluster<Op> {
     /// `Init`, for `replica_count` replicas with ids `1..=replica_count`.
     pub fn new(replica_count: u32) -> Self {
-        let mut replicas = BTreeMap::new();
+        let mut replicas = Replicas::new();
         for id in 1..=replica_count {
             let peers: Vec<ReplicaId> = (1..=replica_count).filter(|&p| p != id).collect();
             replicas.insert(id, Replica::new(id, replica_count, peers));
@@ -184,11 +184,20 @@ impl<Op: Clone> Cluster<Op> {
 // ------------------------------------------------------------------
 // Invariants
 // ------------------------------------------------------------------
+//
+// These take the replica map rather than a [`Cluster`], so that any driver
+// can use them — the spec's `INV`s are properties of a set of replicas, not
+// of this module's particular test harness. `vsr-schedule`'s adversarial
+// scheduler keeps its own world and checks the same predicates.
+
+/// Every replica, keyed by id: what a [`Cluster`] holds, and the only thing
+/// the invariants below need.
+pub type Replicas<Op> = BTreeMap<ReplicaId, Replica<Op>>;
 
 /// `NoLogDivergence`: no two replicas ever committed conflicting entries
 /// at the same op number.
-pub fn no_log_divergence<Op: PartialEq>(cluster: &Cluster<Op>) -> Result<(), String> {
-    let reps: Vec<&Replica<Op>> = cluster.replicas.values().collect();
+pub fn no_log_divergence<Op: PartialEq>(replicas: &Replicas<Op>) -> Result<(), String> {
+    let reps: Vec<&Replica<Op>> = replicas.values().collect();
     for i in 0..reps.len() {
         for j in (i + 1)..reps.len() {
             let (r1, r2) = (reps[i], reps[j]);
@@ -209,13 +218,12 @@ pub fn no_log_divergence<Op: PartialEq>(cluster: &Cluster<Op>) -> Result<(), Str
 
 /// `NoReplicaMoreThanOneViewAheadOfMajority`.
 pub fn no_replica_more_than_one_view_ahead_of_majority<Op>(
-    cluster: &Cluster<Op>,
+    replicas: &Replicas<Op>,
 ) -> Result<(), String> {
-    let n = cluster.replicas.len() as u32;
+    let n = replicas.len() as u32;
     let majority = crate::types::majority(n);
-    for r in cluster.replicas.values() {
-        let behind: Vec<ReplicaId> = cluster
-            .replicas
+    for r in replicas.values() {
+        let behind: Vec<ReplicaId> = replicas
             .values()
             .filter(|other| other.id != r.id && other.view_number < r.view_number.saturating_sub(1))
             .map(|other| other.id)
@@ -234,12 +242,13 @@ pub fn no_replica_more_than_one_view_ahead_of_majority<Op>(
 /// violated, disable unless you want to see a counterexample" — kept here
 /// as an opt-in check (not run by default in the test suite) for the same
 /// reason.
-pub fn received_dvcs_all_same_view<Op>(cluster: &Cluster<Op>) -> Result<(), String> {
-    for r in cluster.replicas.values() {
+pub fn received_dvcs_all_same_view<Op>(replicas: &Replicas<Op>) -> Result<(), String> {
+    for r in replicas.values() {
         if r.status != Status::ViewChange {
             continue;
         }
-        let views: std::collections::HashSet<_> = r.recv_dvc.values().map(|m| m.view_number).collect();
+        let views: std::collections::HashSet<_> =
+            r.recv_dvc.values().map(|m| m.view_number).collect();
         if views.len() > 1 {
             return Err(format!(
                 "replica {} holds DVCs from more than one view: {views:?}",
@@ -256,11 +265,13 @@ pub fn received_dvcs_all_same_view<Op>(cluster: &Cluster<Op>) -> Result<(), Stri
 /// library — see `replica.rs`'s `Committed<Op>` doc comment). Given an op
 /// number known to have been acknowledged as committed, checks that a
 /// majority of replicas have it in their log.
-pub fn acknowledged_write_on_majority<Op>(cluster: &Cluster<Op>, op_number: OpNumber) -> Result<(), String> {
-    let n = cluster.replicas.len() as u32;
+pub fn acknowledged_write_on_majority<Op>(
+    replicas: &Replicas<Op>,
+    op_number: OpNumber,
+) -> Result<(), String> {
+    let n = replicas.len() as u32;
     let majority = crate::types::majority(n);
-    let have_it = cluster
-        .replicas
+    let have_it = replicas
         .values()
         .filter(|r| (op_number as usize) <= r.log.len())
         .count() as u32;

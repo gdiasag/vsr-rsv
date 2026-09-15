@@ -89,11 +89,11 @@ use crate::message::{
     DoViewChangeMsg, GetStateMsg, Message, NewStateMsg, PrepareMsg, PrepareOkMsg,
     StartViewChangeMsg, StartViewMsg,
 };
+use crate::transport::Transport;
 use crate::types::{
     majority, primary_for_view, quorum_f, CommitNumber, LogEntry, OpNumber, ReplicaId, Status,
     ViewNumber,
 };
-use crate::transport::Transport;
 
 /// What became of a message offered to the state machine, mirroring the
 /// spec's distinction between an action that calls `Discard` and one that

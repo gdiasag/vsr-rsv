@@ -1,126 +1,123 @@
 # Mapping `VR_INC_RESEND.tla` to Rust
 
-This document is the spec-wide companion to the per-module doc comments in
-`src/`. Read those first for the "how" of each piece; this is the "why",
-gathered in one place, plus a checklist connecting every TLA+ definition to
-where (or whether) it lives in Rust.
+This document is the spec-wide companion to the per-module doc comments. Read those first for the "how" of each piece; this is the "why", gathered in one place, plus a list connecting every TLA+ definition to where it lives in the code.
 
-## 1. The core shift: global state machine -> per-node state machine
+## Global State Machine to Per-node State Machine
 
-TLA+ specifies a **closed system**: one `Init`/`Next` pair whose state is
-the *whole cluster* (`rep_status`, `rep_log`, ... are all functions
-`replicas -> ...`), stepped one global action at a time, nondeterministically
-chosen by the model checker among every replica and every pending message.
+TLA+ specifies a **closed system**: one `(Init, Next)` pair whose state is the _whole cluster_, stepped one global action at a time, non-deterministically chosen by the model checker among every replica and every pending message.
 
-An implementation instead has to be an **open system**: N independent Rust
-processes, each running one [`replica::Replica<Op>`], reacting only to the
-messages and timers *it* actually receives, with no shared memory and no
-oracle picking which action fires next. Concretely:
+An implementation instead has to be an **open system**: `n` independent Rust processes, each running one `replica::Replica<Op>`, reacting only to the messages and timers _it_ actually receives, with no shared memory and no oracle picking which action fires next. Concretely:
 
-- Every `rep_x[r]` becomes a field `self.x` on `Replica`.
-- Every `\E r \in replicas : ...Next-clause...` becomes a method on
-  `Replica` that the embedding application calls when the corresponding
-  real-world event happens (a message arrives, a timer fires).
-- The spec's single `Next == A \/ B \/ ...` disjunction has no single
-  counterpart; instead there's one method per disjunct
-  (`on_prepare`, `on_start_view_change`, `on_timer_start_view_change`, ...).
+- Every replica state stored as functions in the spec becomes a field of `Replica`.
 
-This is *the* structural translation, and it is why the crate cannot be "the
-spec transliterated" — an open, per-node reactive design and a closed,
-globally-stepped model are different shapes by necessity, not by choice.
+- Expressions in the form
 
-## 2. Definition-by-definition mapping
+```tla
+\E r \in replicas : <enabling-conditions>
+```
 
-| TLA+ | Rust | Notes |
-|---|---|---|
-| `ReplicaCount` | `Replica::new(replica_count, ...)` ctor arg | |
-| `Values` | type parameter `Op` | generalized rather than a fixed constant set |
-| `Normal`, `ViewChange` | `types::Status` | |
-| `PrepareMsg`, ..., `StartViewMsg` (constants) | `message::Message` variants | |
-| `Nil` | `Option<T>` / just absent, contextually | `client_id: Nil` in the spec maps to a real `ClientId` we choose to populate (see §3) |
-| `replicas` | `Vec<ReplicaId>` (`peers` field) + implicit `1..=replica_count` | |
-| `messages` (bag) | `transport::Transport` trait + `harness::QueueTransport` for *delivery*; `Replica::deferred` for *retention* | see §4 |
-| `rep_status` .. `rep_recv_dvc` | `Replica` fields | 1:1, see `replica.rs` header table |
-| `no_progress`, `no_progress_ctr`, `NoProgressChange` | *not modeled* | liveness-testing scaffolding for TLC only; see §5 |
-| `aux_svc`, `StartViewOnTimerLimit` | *not modeled* | state-space limiter for TLC only |
-| `aux_client_acked` | `Committed<Op>` returned from `advance_commit` | repurposed as a real "what just got committed" signal instead of a checker bookkeeping var; see §3 |
-| `Init` | `Replica::new` / `Cluster::new` | |
-| `ReceiveClientRequest` | `Replica::on_client_request` | |
-| `ReceivePrepareMsg` | `Replica::try_prepare`, via `handle_message` | |
-| `ReceivePrepareOkMsg` | `Replica::try_prepare_ok`, via `handle_message` | |
-| `ExecuteOp` | `Replica::advance_commit` | generalized to drain all committable ops per call, see doc comment |
-| `TimerSendSVC` | `Replica::on_timer_start_view_change` | caller must supply the actual timer |
-| `ReceiveHigherSVC` | `Replica::on_start_view_change` (branch) | folded into one dispatcher, see §6 |
-| `ReceiveMatchingSVC` | `Replica::on_start_view_change` (branch) | |
-| `ResendSVC` | `Replica::poll_resend_svc` | reformulated around local knowledge instead of bag inspection, see §4 |
-| `SendDVC` | `Replica::maybe_send_dvc` (private) | invoked opportunistically, not as a standalone public step; see §6 |
-| `ReceiveHigherDVC` | `Replica::on_do_view_change` (branch) | |
-| `ReceiveMatchingDVC` | `Replica::on_do_view_change` (branch) | |
-| `SendSV` | `Replica::maybe_send_sv` (private) | same as `SendDVC` |
-| `ReceiveSV` | `Replica::on_start_view` | |
-| `Next` | *no single counterpart* | see §1 |
-| `Spec`, `LivenessSpec` | *not modeled* | these are TLC entry points, not runtime artifacts |
-| `NoLogDivergence` | `harness::no_log_divergence` | cross-replica, so lives in the test harness; see §5 |
-| `AcknowledgedWritesExistOnMajority` | `harness::acknowledged_write_on_majority` | reshaped to take an explicit op number, since `aux_client_acked` isn't modeled |
-| `AcknowledgedWriteNotLost` | *not ported* | alternate form of the above for a scenario (total replica loss) this spec/crate doesn't model |
-| `NoReplicaMoreThanOneViewAheadOfMajority` | `harness::no_replica_more_than_one_view_ahead_of_majority` | |
-| `ReceivedDVCsAllSameView` | `harness::received_dvcs_all_same_view` | spec marks this as expected-to-fail; kept as an opt-in check, not run by default |
-| `TestInv` | *not ported* | placeholder (`== TRUE`) in the spec itself |
-| `ConvergenceToView`, `OpEventuallyAllOrNothing`, `Liveness` | *not ported* | see §5 |
-| `symmValues`, `Permutations(Values)` | *not applicable* | TLC-only state-space-reduction hint |
+become methods on `Replica` that the embedding application calls when the respective event happens.
 
-## 3. Places the port is *more* than a 1:1 copy
+- The spec's next state formula
 
-The spec explicitly excludes several things "not needed at this point in
-the analysis": commit messages, state transfer, the client table, replica
-recovery, client recovery, reconfiguration, and "any optimizations." This
-crate keeps that same scope — none of those are implemented — but two spots
-needed a small amount of real substance layered on top of the ported logic
-to be usable at all, and both are called out loudly in code comments so
-they're never mistaken for "part of the spec":
+```tla
+(* VR_INC_RESEND.tla:731 *)
 
-- **Client request de-duplication** (`Replica::last_request_number`). The
-  spec's `v \notin DOMAIN aux_client_acked` guard on `ReceiveClientRequest`
-  exists only to stop the model checker re-exploring the same value twice,
-  not as a protocol mechanism — the spec has no client table by design. A
-  real primary does need to recognize retried requests, so a minimal
-  `(client_id, request_number) -> highest seen` map was added. It affects
-  nothing about how `Prepare`/`PrepareOk`/view-change messages flow.
-- **`Committed<Op>` return value.** The spec's `ExecuteOp` is a structural
-  no-op on application state (`aux_client_acked' = [...EXCEPT ![op] =
-  TRUE]` — just a checker flag). `advance_commit` instead returns the newly
-  committed log entries so an embedding application has something to
-  actually apply. The replication/commit *logic* that decides how far to
-  advance is an unmodified port of `IsCommitted`/`ExecuteOp`.
+Next ==
+    \/ TimerSendSVC
+    \/ ReceiveHigherSVC
+    \/ ReceiveMatchingSVC
+    \/ ResendSVC
+    \/ SendDVC
+    \/ ReceiveHigherDVC
+    \/ ReceiveMatchingDVC
+    \/ SendSV
+    \/ ReceiveSV
+    \/ ReceiveClientRequest
+    \/ ReceivePrepareMsg
+    \/ ReceivePrepareOkMsg
+    \/ ExecuteOp
+    \/ NoProgressChange
+```
+has no single counterpart. Instead, there's one method per disjunct operation.
 
-## 4. The message bag: the single biggest representational gap
+## Additions
 
-TLA+'s `messages : Message -> Nat` is shared, globally-inspectable state.
-Several actions depend on that in ways a point-to-point network cannot
-replicate:
+The spec explicitly excludes several features "not needed at this point in the analysis": 
 
-- **`SendDVC`'s quorum check** counts matching `StartViewChangeMsg` entries
-  directly in the bag. A real replica cannot query "the network" for how
-  many `SVC`s are outstanding; it can only remember what it has itself
-  received. `Replica::svc_received` (a `HashSet<ReplicaId>`, no TLA+
-  variable behind it) exists purely to make this check local.
-- **`ResendSVC`'s `RequiresResend`** decides "resend to `peer`" by proving,
-  from the bag, that no copy will ever be delivered — a fact only the
-  perfect-information model checker can know. `Replica::poll_resend_svc`
-  instead resends unconditionally to every peer not yet acknowledged
-  (`svc_received`), on a caller-driven poll/timer. This is weaker
-  information but a correct, idempotent replacement: an already-received
-  `SVC` is simply re-received (`ReceiveMatchingSVC` is naturally
-  idempotent), so over-sending is harmless, only wasteful.
-- **Nondeterministic delivery.** The bag models loss, duplication, and
-  reordering "for free" by simply letting the checker choose not to (or to
-  repeatedly) fire a receive action for a given bag entry. `Transport` is
-  deliberately just a `send` primitive with no built-in delivery
-  guarantee, so any of those behaviors can be implemented underneath it;
-  `harness::QueueTransport` implements the simplest policy (deliver
-  everything once, in order, minus whatever `Cluster::partition`
-  withholds) as a base case for tests.
-- **Retention.** The half of the bag's semantics that is *not* about
+- Commit messages
+- State transfer
+- Client table
+- Replica recovery
+- Client recovery
+- Reconfiguration
+- Optimizations 
+
+This crate keeps the same scope, but two spots needed a small amount of real substance layered on top of the ported logic to be usable at all:
+
+1. **Client request de-duplication**: 
+
+```tla
+(* VR_INC_RESEND.tla:293 *)
+
+ReceiveClientRequest ==
+    \E r \in replicas, v \in Values :
+        \* enabling conditions
+        /\ CanProgress(r)
+        /\ IsPrimary(r)
+        /\ rep_status[r] = Normal
+        /\ v \notin DOMAIN aux_client_acked
+```
+The last condition exists only to stop the model checker re-exploring the same value twice, not as a protocol mechanism, given that the spec has no client table by design. 
+
+A real primary does need to recognize retried requests, so a minimal
+
+```rust
+struct Replica {
+  ...
+  last_request_number: HashMap<ClientId, RequestNumber>,
+  ...
+}
+```
+was added. It affects nothing about how protocol messages flow.
+
+2. **`Committed<Op>`**: the spec's `ExecuteOp` is a structural no-op on application state. The ported version instead returns the newly committed log entries so an embedding application has something to actually apply. The replication/commit *logic* that decides how far to advance is an unmodified port of `IsCommitted` and `ExecuteOp`.
+
+## The Message Bag
+
+TLA+'s 
+
+```tla
+(* Function of `message -> pending delivery count`*)
+VARIABLE messages
+```
+is shared, globally-inspectable state. Several actions depend on that in ways a p2p network cannot replicate:
+
+### Quorum checks
+
+A quorum check made by `SendDVC` counts entries that match `StartViewChangeMsg` directly in the bag.
+
+A real replica cannot query the network for how many of a certain kind of message are outstanding, it can only remember what it has itself received. To make this check local, every replica carries a
+
+```rust
+svc_received: BTreeSet<ReplicaId>
+```
+
+### Resending messages
+
+In the spec, `RequiresResend` decides "resend to peer" by proving, from the bag, that no copy will ever be delivered, a fact only the model checker can know.
+
+Replicas instead use the method `poll_resend_svc` to resend unconditionally to every peer not yet acknowledged in `svc_received`, on a caller-driven poll/timer. This is weaker information but a correct, idempotent replacement: an already-received message is simply re-received, so over-sending is harmless, only wasteful.
+
+### Non-deterministic delivery
+
+The bag models loss, duplication, and reordering for free by simply letting the model checker choose not to (or to repeatedly) fire a receive action for a given bag entry. 
+
+In the port, this is facilitated by a `Transport` abstraction, consisting of a `send` primitive with no built-in delivery guarantee, so any of those behaviors can be implemented underneath it.
+
+### Retention
+
+The half of the bag's semantics that is *not* about
   delivery: a message no action's guard is satisfied by does not vanish,
   it stays at its current count and is re-offered whenever local state
   changes. `ReceivePrepareMsg`'s own comment — "Any out-of-order messages

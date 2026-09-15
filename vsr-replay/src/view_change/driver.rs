@@ -45,9 +45,9 @@ use vsr_view_change::transport::RecordingTransport;
 use vsr_view_change::types::{primary_for_view, ReplicaId, Status};
 use vsr_view_change::Replica;
 
-use crate::view_change::action::{Op, SpecAction, NIL_CLIENT_ID};
 use crate::graph::{Graph, TestPath};
 use crate::tla::{TlaState, TlaValue};
+use crate::view_change::action::{Op, SpecAction, NIL_CLIENT_ID};
 
 /// The variables compared against TLC. See the module doc for why the four
 /// `aux_*` / `no_progress*` variables are absent.
@@ -145,15 +145,25 @@ impl fmt::Display for Divergence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Divergence::ActionNotEnabled { action } => {
-                write!(f, "the spec fires {action} here, but the implementation's guard rejects it")
+                write!(
+                    f,
+                    "the spec fires {action} here, but the implementation's guard rejects it"
+                )
             }
             Divergence::MessageNotInBag { message } => {
-                write!(f, "path consumes a message the implementation never sent: {message}")
+                write!(
+                    f,
+                    "path consumes a message the implementation never sent: {message}"
+                )
             }
             Divergence::MessageNotPending { message } => {
                 write!(f, "path consumes an already-delivered message: {message}")
             }
-            Divergence::StateMismatch { var, expected, actual } => write!(
+            Divergence::StateMismatch {
+                var,
+                expected,
+                actual,
+            } => write!(
                 f,
                 "{var} diverged\n    spec: {expected}\n    impl: {actual}"
             ),
@@ -242,7 +252,9 @@ impl Replay {
                 transport.sent.iter().any(|(to, _)| to == peer)
             }
             other => {
-                let msg = other.consumed().expect("every remaining action is a receive");
+                let msg = other
+                    .consumed()
+                    .expect("every remaining action is a receive");
                 self.world.discard(id, &msg)?;
                 let replica = self.world.replicas.get_mut(&id).unwrap();
                 replica.step_deliver(&mut transport, msg)
@@ -280,8 +292,12 @@ impl Replay {
             if want != got {
                 return Err(Divergence::StateMismatch {
                     var: (*var).to_string(),
-                    expected: want.map(ToString::to_string).unwrap_or_else(|| "<absent>".into()),
-                    actual: got.map(ToString::to_string).unwrap_or_else(|| "<absent>".into()),
+                    expected: want
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "<absent>".into()),
+                    actual: got
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "<absent>".into()),
                 });
             }
         }
@@ -552,11 +568,7 @@ mod tests {
         let actual = abstract_state(&world);
         let expected = parse_state(INIT).unwrap();
         for var in COMPARED_VARS {
-            assert_eq!(
-                actual.get(var),
-                expected.get(var),
-                "{var} differs at Init"
-            );
+            assert_eq!(actual.get(var), expected.get(var), "{var} differs at Init");
         }
     }
 

@@ -15,9 +15,9 @@
 
 use std::path::{Path, PathBuf};
 
+use vsr_replay::graph::Graph;
 use vsr_replay::view_change::action::{known_actions, recover};
 use vsr_replay::view_change::driver::{abstract_state, run_path, Outcome, World, COMPARED_VARS};
-use vsr_replay::graph::Graph;
 
 const REPLICA_COUNT: u32 = 3;
 const END_ACTION: &str = "ReceiveSV";
@@ -63,11 +63,13 @@ fn every_action_in_every_path_is_recoverable() {
 }
 
 /// The suite exercises every action in the recovery table except
-/// `ResendSVC` — which is not a gap in the table but in the *model*: no
-/// `StartViewChange` is ever lost in this bounded run, so `RequiresResend`
-/// is never satisfied and TLC never generates the edge. No amount of
-/// replaying will reach it. Asserted so that the day a model does cover it,
-/// this test notices.
+/// `ResendSVC` — a gap in the *model*, not in the table. `RequiresResend`
+/// needs a peer that consumes r's `StartViewChange` without answering at
+/// r's view, which under increment mode means a peer two or more views
+/// behind. `StartViewOnTimerLimit = 1` caps the view spread at one, so the
+/// guard is unsatisfiable and TLC never generates the edge; `SVOTL = 2`
+/// should reach it. Asserted so that the day a model does cover it, this
+/// test says so.
 #[test]
 fn the_suite_covers_every_action_except_resend_svc() {
     let g = load();
@@ -81,7 +83,7 @@ fn the_suite_covers_every_action_except_resend_svc() {
     assert_eq!(
         missing,
         vec!["ResendSVC"],
-        "ResendSVC needs a model in which a StartViewChange is lost"
+        "ResendSVC needs a view spread of at least two, i.e. StartViewOnTimerLimit >= 2"
     );
 }
 

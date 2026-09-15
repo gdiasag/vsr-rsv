@@ -163,7 +163,10 @@ impl<Op: Clone> Replica<Op> {
     /// doc); `replica_count` is the spec's `ReplicaCount` constant.
     pub fn new(id: ReplicaId, replica_count: u32, peers: Vec<ReplicaId>) -> Self {
         assert!(replica_count > 0);
-        assert!(id >= 1 && id <= replica_count, "replica ids are 1..=ReplicaCount");
+        assert!(
+            id >= 1 && id <= replica_count,
+            "replica ids are 1..=ReplicaCount"
+        );
         Replica {
             id,
             replica_count,
@@ -203,7 +206,11 @@ impl<Op: Clone> Replica<Op> {
         majority(self.replica_count)
     }
 
-    fn broadcast(&self, transport: &mut impl Transport<Message<Op>>, make: impl Fn(ReplicaId) -> Message<Op>) {
+    fn broadcast(
+        &self,
+        transport: &mut impl Transport<Message<Op>>,
+        make: impl Fn(ReplicaId) -> Message<Op>,
+    ) {
         for &peer in &self.peers {
             transport.send(peer, make(peer));
         }
@@ -303,13 +310,13 @@ impl<Op: Clone> Replica<Op> {
         Delivery::Consumed
     }
 
-    /// `ReceivePrepareOkMsg`.
+    /// Mapping of `ReceivePrepareOkMsg`.
     ///
-    /// This spec's guard is `m.op_number = rep_peer_op_number[r][m.source]
-    /// + 1` — strict successor, unlike `VR_STATE_TRANSFER.tla`'s relaxed
-    /// `>`. An ack that arrives ahead of its predecessor therefore fails
-    /// the guard and is retained, exactly as the bag retains it, and is
-    /// re-offered once the predecessor lands.
+    /// This spec's guard is `m.op_number = rep_peer_op_number[r][m.source] + 1`,
+    /// a strict successor, unlike `VR_STATE_TRANSFER.tla`'s relaxed
+    /// `>`. An ack that arrives ahead of its predecessor therefore fails the
+    /// guard and is retained, exactly as the bag retains it, and is re-offered
+    /// once the predecessor lands.
     fn try_prepare_ok(&mut self, m: &PrepareOkMsg) -> Delivery {
         if !self.is_primary() || self.status != Status::Normal {
             return Delivery::Retained;
@@ -396,7 +403,10 @@ impl<Op: Clone> Replica<Op> {
     /// `StartViewOnTimerLimit` state-space limiter); a real caller must
     /// invoke this from an actual timer/timeout. Returns `false` if
     /// `NotInPhaseSVC` doesn't hold (already mid-SVC-phase).
-    pub fn on_timer_start_view_change(&mut self, transport: &mut impl Transport<Message<Op>>) -> bool {
+    pub fn on_timer_start_view_change(
+        &mut self,
+        transport: &mut impl Transport<Message<Op>>,
+    ) -> bool {
         if self.is_primary() || !self.not_in_phase_svc() {
             return false;
         }
@@ -410,7 +420,10 @@ impl<Op: Clone> Replica<Op> {
         let view_number = self.view_number;
         let source = self.id;
         self.broadcast(transport, move |_dest| {
-            Message::StartViewChange(StartViewChangeMsg { view_number, source })
+            Message::StartViewChange(StartViewChangeMsg {
+                view_number,
+                source,
+            })
         });
     }
 
@@ -471,7 +484,24 @@ impl<Op: Clone> Replica<Op> {
     /// receiver to see a duplicate `StartViewChange`, matching
     /// `ReceiveMatchingSVC`'s effect being naturally idempotent).
     pub fn poll_resend_svc(&mut self, transport: &mut impl Transport<Message<Op>>) {
-        if !self.sent_svc || self.status != Status::ViewChange || self.sent_dvc {
+        // `rep_sent_svc[r] = TRUE` is the spec's *only* state guard on
+        // `ResendSVC`. Two extra conditions used to live on this line --
+        // `status = ViewChange` and `!sent_dvc` -- and both were
+        // deviations flagged in review: a replica that has already sent
+        // its `DoViewChange` is exactly the one still holding the
+        // `StartViewChange` a peer may need, and the spec does not stop it
+        // resending. Removed for fidelity.
+        //
+        // It does *not* make the resend mechanism complete, and the
+        // adversarial scheduler shows why (`vsr-schedule`, seed 1133).
+        // `RequiresResend`'s second conjunct is "peer has never sent me an
+        // SVC at this view", so a peer that joined the view change by
+        // receiving a `DoViewChange` -- and therefore broadcast its own
+        // SVC on the way in -- looks to everyone like a peer that needs
+        // nothing, even when it is the one replica short of SVC quorum.
+        // That gap is in the specification, not in this port; see
+        // COMPARISON.md.
+        if !self.sent_svc {
             return;
         }
         let view_number = self.view_number;
@@ -480,7 +510,10 @@ impl<Op: Clone> Replica<Op> {
             if !self.svc_received.contains(&peer) {
                 transport.send(
                     peer,
-                    Message::StartViewChange(StartViewChangeMsg { view_number, source }),
+                    Message::StartViewChange(StartViewChangeMsg {
+                        view_number,
+                        source,
+                    }),
                 );
             }
         }
@@ -541,7 +574,9 @@ impl<Op: Clone> Replica<Op> {
     /// `ValidDvc(r, m) == m.view_number >= View(r)`.
     fn valid_dvcs(&self) -> impl Iterator<Item = &DoViewChangeMsg<Op>> {
         let view_number = self.view_number;
-        self.recv_dvc.values().filter(move |m| m.view_number >= view_number)
+        self.recv_dvc
+            .values()
+            .filter(move |m| m.view_number >= view_number)
     }
 
     /// Dispatches an incoming `DoViewChange`, covering `ReceiveHigherDVC`
@@ -804,7 +839,11 @@ impl<Op: Clone> Replica<Op> {
     /// (no `\E m \in DOMAIN messages` in their guard), so they are
     /// intentionally not folded in here — callers invoke them from their
     /// own timer/poll loop.
-    pub fn handle_message(&mut self, transport: &mut impl Transport<Message<Op>>, msg: Message<Op>) {
+    pub fn handle_message(
+        &mut self,
+        transport: &mut impl Transport<Message<Op>>,
+        msg: Message<Op>,
+    ) {
         self.step_deliver(transport, msg);
         self.run_to_quiescence(transport);
     }

@@ -16,7 +16,9 @@
 //! retained because receivers genuinely need it (e.g. to reply to a
 //! `Prepare` with a `PrepareOk` addressed back to the sender).
 
-use crate::types::{ClientId, CommitNumber, LogEntry, OpNumber, ReplicaId, RequestNumber, ViewNumber};
+use crate::types::{
+    ClientId, CommitNumber, LogEntry, OpNumber, ReplicaId, RequestNumber, ViewNumber,
+};
 
 /// `PrepareMsgType`.
 #[derive(Clone, Debug, PartialEq, Eq)]

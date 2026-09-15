@@ -11,6 +11,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vsr-schedule"
+version = "0.1.0"
+dependencies = [
+ "vsr-state-transfer",
+ "vsr-view-change",
+]
+
+[[package]]
 name = "vsr-state-transfer"
 version = "0.1.0"
 

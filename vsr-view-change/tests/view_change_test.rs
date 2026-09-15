@@ -1,6 +1,6 @@
 use vsr_view_change::harness::{
-    acknowledged_write_on_majority, no_log_divergence, no_replica_more_than_one_view_ahead_of_majority,
-    Cluster,
+    acknowledged_write_on_majority, no_log_divergence,
+    no_replica_more_than_one_view_ahead_of_majority, Cluster,
 };
 use vsr_view_change::message::{PrepareMsg, PrepareOkMsg};
 use vsr_view_change::transport::RecordingTransport;
@@ -22,14 +22,19 @@ fn client_request_commits_and_replicates() {
     cluster.advance_all_commits();
     cluster.drain();
 
-    let committed = acknowledged_write_on_majority(&cluster, 1);
+    let committed = acknowledged_write_on_majority(&cluster.replicas, 1);
     assert!(committed.is_ok(), "{:?}", committed);
-    assert!(no_log_divergence(&cluster).is_ok());
+    assert!(no_log_divergence(&cluster.replicas).is_ok());
 
     let primary = &cluster.replicas[&primary_id];
     assert_eq!(primary.commit_number, 1);
     for r in cluster.replicas.values() {
-        assert_eq!(r.log.len(), 1, "replica {} should have replicated the op", r.id);
+        assert_eq!(
+            r.log.len(),
+            1,
+            "replica {} should have replicated the op",
+            r.id
+        );
     }
 }
 
@@ -50,15 +55,23 @@ fn view_change_elects_new_primary_and_continues_service() {
     assert_eq!(cluster.replicas[&2].view_number, 2);
 
     cluster.drain();
-    assert!(no_replica_more_than_one_view_ahead_of_majority(&cluster).is_ok());
+    assert!(no_replica_more_than_one_view_ahead_of_majority(&cluster.replicas).is_ok());
 
     let new_primary_id = cluster.replicas[&2].primary();
     assert_eq!(new_primary_id, 2, "Primary(2) = 1 + ((2-1) % 3) = 2");
 
     // All three replicas participate here; the down-primary case is
     // covered separately by `view_change_completes_with_the_primary_down`.
-    assert_eq!(cluster.replicas[&2].status, Status::Normal, "new primary should have completed SendSV");
-    assert_eq!(cluster.replicas[&3].status, Status::Normal, "backup should have applied StartView");
+    assert_eq!(
+        cluster.replicas[&2].status,
+        Status::Normal,
+        "new primary should have completed SendSV"
+    );
+    assert_eq!(
+        cluster.replicas[&3].status,
+        Status::Normal,
+        "backup should have applied StartView"
+    );
     assert_eq!(cluster.replicas[&2].view_number, 2);
     assert_eq!(cluster.replicas[&3].view_number, 2);
 
@@ -69,7 +82,7 @@ fn view_change_elects_new_primary_and_continues_service() {
     cluster.advance_all_commits();
     cluster.drain();
 
-    assert!(no_log_divergence(&cluster).is_ok());
+    assert!(no_log_divergence(&cluster.replicas).is_ok());
     assert_eq!(cluster.replicas[&2].commit_number, 1);
 }
 
@@ -105,7 +118,7 @@ fn view_change_completes_with_the_primary_down() {
     cluster.advance_all_commits();
     cluster.drain();
     assert_eq!(cluster.replicas[&2].commit_number, 1);
-    assert!(no_log_divergence(&cluster).is_ok());
+    assert!(no_log_divergence(&cluster.replicas).is_ok());
 }
 
 /// The bag retains a message no action is enabled for, and delivers it

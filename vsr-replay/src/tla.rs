@@ -284,7 +284,10 @@ pub fn parse_value(text: &str) -> Result<TlaValue, ParseError> {
     parser.skip_trivia();
     if !parser.at_end() {
         return Err(ParseError {
-            message: format!("trailing input after value: {:?}", &parser.rest()[..20.min(parser.rest().len())]),
+            message: format!(
+                "trailing input after value: {:?}",
+                &parser.rest()[..20.min(parser.rest().len())]
+            ),
             at: parser.pos,
         });
     }
@@ -436,18 +439,18 @@ impl<'a> Parser<'a> {
             .unwrap_or(rest.len() - usize::from(negative));
         if digits > 0 {
             let end = usize::from(negative) + digits;
-            let n: i64 = rest[..end]
-                .parse()
-                .map_err(|e| ParseError {
-                    message: format!("bad integer {:?}: {e}", &rest[..end]),
-                    at: self.pos,
-                })?;
+            let n: i64 = rest[..end].parse().map_err(|e| ParseError {
+                message: format!("bad integer {:?}: {e}", &rest[..end]),
+                at: self.pos,
+            })?;
             self.pos += end;
             // `a..b` is a range, not two integers.
             if self.eat("..") {
                 let hi = match self.number_or_name()? {
                     TlaValue::Int(hi) => hi,
-                    other => return self.err(format!("expected an integer after `..`, got {other}")),
+                    other => {
+                        return self.err(format!("expected an integer after `..`, got {other}"))
+                    }
                 };
                 return Ok(TlaValue::Range(n, hi));
             }
@@ -538,7 +541,10 @@ mod tests {
             "[view_number |-> 2, type |-> StartViewChangeMsg, dest |-> 1, source |-> 2]",
         )
         .unwrap();
-        assert_eq!(v.field("type").unwrap().as_name(), Some("StartViewChangeMsg"));
+        assert_eq!(
+            v.field("type").unwrap().as_name(),
+            Some("StartViewChangeMsg")
+        );
         assert_eq!(v.field("dest").unwrap().as_int(), Some(1));
     }
 
