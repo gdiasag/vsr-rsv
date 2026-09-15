@@ -1,0 +1,9 @@
+[package]
+name = "vsr-replay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Replays Mocket-generated test cases (.node/.edge files derived from TLC's state graph) against the vsr-view-change implementation, comparing full TLA+ state after every action."
+
+[dependencies]
+vsr-view-change = { path = "../vsr-view-change" }

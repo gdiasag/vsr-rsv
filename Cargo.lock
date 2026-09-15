@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "vsr-replay"
+version = "0.1.0"
+dependencies = [
+ "vsr-view-change",
+]
+
+[[package]]
 name = "vsr-state-transfer"
 version = "0.1.0"
 

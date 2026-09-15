@@ -10,7 +10,7 @@
 
 [workspace]
 resolver = "2"
-members = ["vsr-view-change", "vsr-state-transfer"]
+members = ["vsr-view-change", "vsr-state-transfer", "vsr-replay"]
 
 [workspace.package]
 version = "0.1.0"

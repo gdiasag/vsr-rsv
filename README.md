@@ -14,6 +14,11 @@ Two spec modules are ported, as **siblings** — one crate each:
 | `vsr-view-change` | `VR_INC_RESEND.tla` | normal ops + view changes, increment-mode views, SVC resend |
 | `vsr-state-transfer` | `VR_STATE_TRANSFER.tla` | normal ops + view changes + **state transfer**, jump-mode views, no SVC resend |
 
+A third crate, `vsr-replay`, is the testing side: it consumes the
+`.node`/`.edge` test cases Mocket's `path_generator.py` derives from TLC's
+state graph and replays them against `vsr-view-change`, comparing the full
+TLA+ state after every action. See `vsr-replay/STRATEGY.md`.
+
 They are not layered, and neither depends on the other. The two specs
 disagree on eleven points beyond state transfer (view-change mode, log
 entry shape, several action guards, one invariant, …);
@@ -61,8 +66,16 @@ at their point of use:
 ## Building and testing
 
 ```
-cargo test                      # both crates
+cargo test                      # all three crates
 cargo test -p vsr-view-change
 cargo test -p vsr-state-transfer
+cargo test -p vsr-replay        # replays the committed 60-path fixture
 cargo doc --no-deps --open      # the mapping commentary reads well as rustdoc
+```
+
+To regenerate a full test suite from the specification and replay it:
+
+```
+OUT=/tmp/vc vsr-replay/scripts/generate.sh
+cargo run --release -p vsr-replay --example replay -- /tmp/vc.node /tmp/vc.edge 3 ReceiveSV
 ```
