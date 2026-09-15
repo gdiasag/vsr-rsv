@@ -14,7 +14,18 @@ Two spec modules are ported, as **siblings** — one crate each:
 | `vsr-view-change` | `VR_INC_RESEND.tla` | normal ops + view changes, increment-mode views, SVC resend |
 | `vsr-state-transfer` | `VR_STATE_TRANSFER.tla` | normal ops + view changes + **state transfer**, jump-mode views, no SVC resend |
 
-A third crate, `vsr-replay`, is the testing side: it consumes the
+Two further crates are the testing side, and **`COMPARISON.md` is the
+result they exist to produce**: a measured matrix of which approach
+catches which class of bug, and why each is blind where it is.
+
+`vsr-schedule` is the hand-written strategy. It drives a cluster through
+adversarial delivery schedules — reordering, duplication, withheld
+messages, a paused minority — and checks everything the specification
+declares: the safety invariants after every step, and both liveness
+properties once the network heals. Failures shrink by delta debugging to a
+minimal message sequence. 20,000 seeds sweep in about two seconds.
+
+`vsr-replay` is the model-generated side: it consumes the
 `.node`/`.edge` test cases Mocket's `path_generator.py` derives from TLC's
 state graph and replays them against **both** ports, comparing the full
 TLA+ state after every action. Its `tla` and `graph` modules are shared
@@ -73,6 +84,7 @@ cargo test                      # all three crates
 cargo test -p vsr-view-change
 cargo test -p vsr-state-transfer
 cargo test -p vsr-replay        # replays the committed fixtures
+cargo test -p vsr-schedule      # seeded adversarial schedules
 cargo doc --no-deps --open      # the mapping commentary reads well as rustdoc
 ```
 
@@ -89,4 +101,13 @@ vsr-replay/scripts/generate.sh --spec state-transfer --values '{v1,v2}' \
 cargo run --release -p vsr-replay --example replay-st -- /tmp/st.node /tmp/st.edge 3 ReceiveNewState
 
 vsr-replay/scripts/generate.sh --help   # all bounding options
+```
+
+To sweep the hand-written strategy, or reproduce the comparison matrix:
+
+```
+cargo run --release -p vsr-schedule --example soak -- view-change 0 20000
+cargo run --release -p vsr-schedule --example soak -- state-transfer 0 20000
+
+scripts/bug-matrix.sh            # applies each bugs/*.patch, runs all three arms
 ```

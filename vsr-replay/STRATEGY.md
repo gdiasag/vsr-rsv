@@ -350,6 +350,7 @@ On the larger suite the same injection fails **36,987 of 42,324 paths**
 (87%), still localising to a two-step prefix.
 
 ### And a bug it provably cannot detect
+<!-- This section is one row of the matrix in ../COMPARISON.md. -->
 
 The other side of the comparison, and the more interesting one. Removing
 the *message-retention* fix — so that a `Prepare` or `PrepareOk` arriving

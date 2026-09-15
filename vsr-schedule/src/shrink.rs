@@ -15,8 +15,8 @@
 //!
 //! # Why removing a step is always meaningful
 //!
-//! This is the [ddmin] algorithm, and it works here only because
-//! [`crate::Schedule`] steps are self-describing rather than positional. A
+//! This is the [ddmin] algorithm, and it works here only because a
+//! target's `Step`s are self-describing rather than positional. A
 //! step naming "the 2nd message pending for replica 3" still means
 //! something after earlier steps are deleted — it may now find a different
 //! message, or none at all, in which case it is a no-op. A representation
