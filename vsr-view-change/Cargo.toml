@@ -1,0 +1,10 @@
+[package]
+name = "vsr-view-change"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust port of VR_INC_RESEND.tla: Viewstamped Replication Revisited normal operations and view changes (increment-mode view numbers, StartViewChange resend on a stalled view change)."
+
+[dependencies]
+
+[dev-dependencies]

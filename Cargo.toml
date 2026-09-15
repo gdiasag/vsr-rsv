@@ -1,0 +1,18 @@
+# Two independent ports of two different TLA+ specifications from Jack
+# Vanlightly's "VR Revisited" analysis. They are siblings, not layers: the
+# specs disagree on view-change mode, SVC resend, DVC bookkeeping, log
+# entry shape, and several action guards, so neither crate depends on the
+# other and nothing is shared between them. The handful of definitions that
+# are byte-for-byte identical in both spec files — `Primary(v)`, the
+# `ReplicaCount \div 2` quorum arithmetic, and the `Transport` delivery
+# abstraction — are duplicated deliberately, so that no behavior can leak
+# across the boundary the thesis draws between the two ports.
+
+[workspace]
+resolver = "2"
+members = ["vsr-view-change", "vsr-state-transfer"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"

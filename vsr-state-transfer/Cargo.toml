@@ -1,0 +1,10 @@
+[package]
+name = "vsr-state-transfer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust port of VR_STATE_TRANSFER.tla: Viewstamped Replication Revisited normal operations, view changes (jump-mode view numbers), and the state transfer sub-protocol."
+
+[dependencies]
+
+[dev-dependencies]
