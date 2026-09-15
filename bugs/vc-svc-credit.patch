@@ -1,0 +1,15 @@
+diff --git a/vsr-view-change/src/replica.rs b/vsr-view-change/src/replica.rs
+index b6d7426..3c9c268 100644
+--- a/vsr-view-change/src/replica.rs
++++ b/vsr-view-change/src/replica.rs
+@@ -459,9 +459,7 @@ impl<Op: Clone> Replica<Op> {
+             // `View(r) + 1`, so that holds iff the sender was exactly one
+             // view ahead; a sender further ahead leaves `m.view_number >
+             // View(r)'` and the message is not counted.
+-            if m.view_number == self.view_number {
+-                self.svc_received.insert(m.source);
+-            }
++            // BUG vc-svc-credit: the triggering SVC is not credited.
+             self.broadcast_svc(transport);
+             return Delivery::Consumed;
+         }

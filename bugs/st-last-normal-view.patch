@@ -1,0 +1,13 @@
+diff --git a/vsr-state-transfer/src/replica.rs b/vsr-state-transfer/src/replica.rs
+index e87b47f..8eeb360 100644
+--- a/vsr-state-transfer/src/replica.rs
++++ b/vsr-state-transfer/src/replica.rs
+@@ -487,7 +487,7 @@ impl<Op: Clone> Replica<Op> {
+ 
+         self.status = Status::Normal;
+         self.view_number = m.view_number;
+-        self.last_normal_view = m.view_number;
++        // BUG st-last-normal-view: rep_last_normal_view is left unset.
+ 
+         let mut new_log = std::mem::take(&mut self.log);
+         new_log.truncate((m.first_op - 1) as usize);

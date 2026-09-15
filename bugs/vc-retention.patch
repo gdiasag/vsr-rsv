@@ -1,0 +1,16 @@
+diff --git a/vsr-view-change/src/replica.rs b/vsr-view-change/src/replica.rs
+index b6d7426..41f6e7c 100644
+--- a/vsr-view-change/src/replica.rs
++++ b/vsr-view-change/src/replica.rs
+@@ -739,8 +739,9 @@ impl<Op: Clone> Replica<Op> {
+     /// | `StartView` | No. `ReceiveSV`'s only guard is `m.view_number >= View(r)`; same argument. |
+     fn is_deferrable(&self, msg: &Message<Op>) -> bool {
+         match msg {
+-            Message::Prepare(m) => m.view_number >= self.view_number,
+-            Message::PrepareOk(m) => m.view_number >= self.view_number,
++            // BUG vc-retention: an overtaking message is dropped, not held.
++            Message::Prepare(_) => false,
++            Message::PrepareOk(_) => false,
+             Message::StartViewChange(_) | Message::DoViewChange(_) | Message::StartView(_) => false,
+         }
+     }

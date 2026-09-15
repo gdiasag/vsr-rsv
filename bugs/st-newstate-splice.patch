@@ -1,0 +1,15 @@
+diff --git a/vsr-state-transfer/src/replica.rs b/vsr-state-transfer/src/replica.rs
+index e87b47f..d511668 100644
+--- a/vsr-state-transfer/src/replica.rs
++++ b/vsr-state-transfer/src/replica.rs
+@@ -472,7 +472,9 @@ impl<Op: Clone> Replica<Op> {
+         // stays retained exactly as a message no action fires for would.
+         let own_prefix = (m.first_op - 1) as usize;
+         let span = (m.op_number + 1 - m.first_op) as usize;
+-        if self.log.len() < own_prefix || m.log.len() != span {
++        if false {
++            // BUG st-newstate-splice: the bounds guard is removed.
++            let _ = (own_prefix, span);
+             debug_assert!(
+                 false,
+                 "NewState splice is undefined in the spec here: log len {} vs first_op {}, \
