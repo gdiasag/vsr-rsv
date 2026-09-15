@@ -5,18 +5,24 @@ them against a **Java** implementation. This crate keeps the first half and
 replaces the second.
 
 ```
-VR_INC_RESEND.tla
+VR_INC_RESEND.tla            VR_STATE_TRANSFER.tla
       │  tlc -dump dot,colorize,actionlabels
       ▼
    state.dot ──────────────┐
       │  path_generator.py │  Mocket, unchanged
       ▼                    │
- vc.node + vc.edge ────────┘
+  .node + .edge ───────────┘
       │
       │  vsr-replay          ← this crate, replacing Mocket's Java testbed
       ▼
- vsr-view-change::Replica
+ vsr-view-change::Replica    vsr-state-transfer::Replica
 ```
+
+Both specifications have a target. `tla.rs` and `graph.rs` are shared —
+the same parser reads both specs' state labels without a special case —
+while the parts that encode a spec, the action-recovery table and the
+abstraction function, are kept as separate as the ports themselves, in
+`view_change/` and `state_transfer/`.
 
 ## What Mocket is, and which half we use
 
@@ -72,9 +78,9 @@ Mocket states the problem in its own source (`path/raft/GraphImpl.java`):
 > them by comparing states.
 
 So every action needs a rule that reads its parameters out of the
-before/after state pair. `src/action.rs` is that rule table for
-`VR_INC_RESEND.tla`, and it is the one genuinely spec-specific piece of this
-crate.
+before/after state pair. `src/view_change/action.rs` and
+`src/state_transfer/action.rs` are those rule tables, and they are the one
+genuinely spec-specific piece of this crate.
 
 Most actions leave **two independent traces** — a primed `rep_*` variable at
 one replica index, and a bag delta whose `dest`/`source` names the same
@@ -82,6 +88,8 @@ replica — so `recover` derives the replica from one and asserts the other
 agrees. A rule that has drifted from the spec then fails loudly instead of
 mis-attributing an action and reporting the mismatch as an implementation
 bug.
+
+`VR_INC_RESEND.tla`:
 
 | Action | Recovered from |
 |---|---|
@@ -97,9 +105,37 @@ bug.
 | `ReceivePrepareMsg` / `ReceivePrepareOkMsg` | consumed message's `dest` |
 | `ExecuteOp` | `rep_commit_number[r]` moved |
 
+`VR_STATE_TRANSFER.tla` needs its own table, not a copy. Where it differs:
+
+| Action | Recovered from |
+|---|---|
+| `ReceiveHigherSVC` / `ReceiveHigherDVC` | same two signals, but the view *jumps* to `m.view_number` instead of incrementing |
+| `ReceiveMatchingDVC` | **bag only** — this spec dropped `rep_recv_dvc`, so the action leaves no other trace |
+| `SendSV` | `rep_sent_sv[r]` → TRUE; `rep_view_number` is `UNCHANGED` here |
+| `SendGetState` | `rep_status[r]` → `StateTransfer`; cross-checked against the new `GetState`'s `source` |
+| `ReceiveGetState` | **bag only**, and from the *sent* `NewState`'s `source` — see below |
+| `ReceiveNewState` | consumed `NewState`'s `dest`; cross-checked against `rep_status[r]` → `Normal` |
+| `ResendSVC` | absent from this spec |
+
+### `ReceiveGetState` needs a rule shape the other spec never requires
+
+Every other receive action names its replica through the consumed
+message's `dest`. `GetState` is the exception, because `SendGetState`
+addresses it to nobody:
+
+```tla
+/\ SendOnce([type |-> GetStateMsg, ..., dest |-> AnyDest, source |-> r])
+```
+
+`AnyDest` is a modelling device — one bag entry that whichever replica the
+checker picks may claim. So `r` has to come from the `NewState` the action
+*sends*, whose `source` is the responder.
+
 ### Why counts, not membership
 
-`ReceiveMatchingSVC` and `ResendSVC` change **no** `rep_*` variable at all:
+`ReceiveMatchingSVC` and `ResendSVC` change **no** `rep_*` variable at all
+(and in `VR_STATE_TRANSFER.tla` there are three such actions, since
+`ReceiveMatchingDVC` and `ReceiveGetState` join them):
 
 ```tla
 ReceiveMatchingSVC ==
@@ -127,9 +163,16 @@ counts, which is the same fact behind the SVC-credit bug fixed in
 
 Mocket's own node reader does `str.substring(str.indexOf("messages"))` and
 asserts exactly seven conjuncts. Our specs print `rep_sent_dvc` first and
-have seventeen variables, so none of the Java parsing carries over even as a
-starting point. `src/tla.rs` parses the grammar properly instead, which
-costs about the same and works for both our specs unchanged.
+have seventeen and fifteen variables, so none of the Java parsing carries
+over even as a starting point. `src/tla.rs` parses the grammar properly
+instead, which costs about the same and works for both our specs unchanged.
+
+One more shape to handle that the samples never produce: `NewState`'s log
+is built as `[on \in m.op_number+1..rep_op_number[r] |-> rep_log[r][on]]`,
+a function whose domain does *not* start at 1, so TLC prints it as
+`(3 :> [operation |-> v1] @@ 4 :> ...)` rather than as a sequence. Both the
+reader and the abstraction function have to match, or the bag comparison
+fails on a formatting difference rather than a real one.
 
 Two other differences, both in our favour:
 
@@ -159,14 +202,15 @@ one: each of these is a separate disjunct the checker schedules freely.
 
 `abstract_state` renders the whole world back into a TLA+ state and
 compares it to TLC's, naming the variable and replica that diverged.
-**Thirteen of the spec's seventeen variables** are compared: all eleven
-`rep_*`, plus `messages` and `replicas`. The four left out — `aux_svc`,
+**Thirteen of `VR_INC_RESEND.tla`'s seventeen variables** are compared, and
+**eleven of `VR_STATE_TRANSFER.tla`'s fifteen**: every `rep_*`, plus
+`messages` and `replicas`. The four left out in each — `aux_svc`,
 `aux_client_acked`, `no_progress`, `no_progress_ctr` — are the ones both
 `MAPPING.md` files already identify as model-checking scaffolding. Nothing
 that describes the protocol is skipped.
 
-Two limits of the abstraction, stated plainly because they bound what
-replay can ever catch:
+Two limits of the view-change abstraction, stated plainly because they
+bound what replay can ever catch there:
 
 - The spec's log entries are `[view_number, operation, client_id]` with
   `client_id` always `Nil`. `vsr-view-change::LogEntry` also carries a real
@@ -177,30 +221,71 @@ replay can ever catch:
   including `r` itself; the port omits that self-entry because it is
   provably never written, and the abstraction renders it back as `0`.
 
+The state-transfer abstraction has no such limit on log entries:
+`LogEntryType == [operation: Values]` is one field, so every field the port
+stores is compared.
+
+### `AnyDest`: the one place the two models genuinely disagree
+
+The spec asks *one* unnamed replica for state, via `SendOnce` with
+`dest |-> AnyDest`. The port broadcasts an identical `GetStateMsg` to every
+peer, because a point-to-point transport has no "leave it unaddressed"
+primitive — which is what the spec's own comment says the alternative is.
+Compared naively, `messages` would diverge the moment state transfer
+starts: one bag entry against `ReplicaCount - 1`.
+
+The driver reconciles it, which is what an abstraction function is for: a
+`GetState` keys to a `dest |-> AnyDest` record and is inserted **only if
+absent**, matching `SendOnce` and collapsing the broadcast copies into the
+spec's single entry. A consequence worth stating, because it removes a
+worry the port's own documentation raises: since the driver delivers that
+single `GetState` to exactly the replica the path names, only one
+`NewState` is ever produced during a replay, so the "extra replies" the
+broadcast could generate never materialise and `messages` stays comparable
+throughout.
+
 The message bag lives in the driver (`World::bag`), not in the replicas.
 This makes each replica's own `deferred` buffer unused during replay, which
 is correct rather than redundant: retention is a property of the network
 model, and in replay the driver *is* the network. A replica's `deferred` is
 what a real deployment needs when there is no driver.
 
+## Reproducibility
+
+TLC picks its fingerprint function at random per run, so two runs of the
+same model produce different state ids — and therefore a different walk
+order in `path_generator.py` and a different suite. `generate.sh` passes
+`-fp 0` and `-workers 1` for this reason: with several workers the order
+states reach the dump depends on thread scheduling. Two runs of the same
+model now produce byte-identical `.node` and `.edge` files, which is the
+precondition for comparing one suite against another at all.
+
 ## Results
 
-Pipeline run on `VR_INC_RESEND.tla` bounded to the pure view-change
-sub-protocol (`ReplicaCount=3, Values={}, StartViewOnTimerLimit=1`):
+Every row below was generated and replayed end to end. `ReplicaCount = 3`
+throughout; `SVOTL` is `StartViewOnTimerLimit`.
 
-| | |
-|---|---|
-| States / edges | 1,582 / 6,211 (5.8 MB `.dot`) |
-| Generated paths | 2,743 |
-| Total steps | 23,808 |
-| Paths reaching `END_ACTION` | 470 (**17%**) |
-| Actions recovered | 23,808 / 23,808, zero failures |
-| Paths replayed without divergence | 2,743 / 2,743 |
+| model | states | .dot | paths | steps | complete | generate | replay |
+|---|---|---|---|---|---|---|---|
+| VC, `Values={}`, SVOTL=1 | 1,582 | 5.6 MB | 2,743 | 23,808 | 470 (17%) | 6 s | <1 s |
+| VC, `Values={v1}`, SVOTL=1 | 52,635 | 282 MB | 42,324 | **509,744** | 7,520 (18%) | 59 s | 19 s |
 
-The recovered distribution is self-validating: `SendSV` occurs only at r2
-(`Primary(2) = 2`), `ReceiveMatchingDVC` and `ReceiveHigherDVC` only at r2
-(DVCs are addressed to the primary), `ReceiveSV` at r1 and r3 but never r2,
-and `TimerSendSVC` never at r1 (excluded by `~IsPrimary(r)` in view 1).
+**All paths in both replay with no divergence.** The second row is the one
+that matters: it covers normal operations as well as view changes, so
+`ReceiveClientRequest`, `ReceivePrepareMsg`, `ReceivePrepareOkMsg` and
+`ExecuteOp` are exercised and the oracle compares real log contents rather
+than the empty logs of the first row.
+
+Peak memory for the second row was 2.9 GB, essentially all of it
+`path_generator.py` holding the graph in networkx — TLC itself is
+comfortable. That is the practical ceiling to plan against.
+
+The recovered `(action, replica)` distribution is self-validating: `SendSV`
+occurs only at r2 (`Primary(2) = 2`), `ReceiveMatchingDVC` and
+`ReceiveHigherDVC` only at r2 (DVCs are addressed to the primary),
+`ReceiveSV` at r1 and r3 but never r2, and `TimerSendSVC` never at r1
+(excluded by `~IsPrimary(r)` in view 1). Nobody wrote those constraints
+down; they fall out of the state diff.
 
 ### The oracle detects the bug it should
 
@@ -221,27 +306,89 @@ implementation's guard rejects it
 Two steps to the minimal counterexample. The hand-written regression test
 for the same bug needed someone to *think of* the down-primary scenario
 first; replay found it from a two-step prefix with no scenario design at
-all. That contrast is the core of the comparison.
+all.
 
-## Why the published model does not fit
+On the larger suite the same injection fails **36,987 of 42,324 paths**
+(87%), still localising to a two-step prefix.
 
-TLC on the spec's own constants (`Values = {v1, v2}`,
-`StartViewOnTimerLimit = 2`) produced a **1.6 GB `state.dot` and was still
-growing** when killed. `path_generator.py` loads the entire graph into a
-networkx `DiGraph` in memory, so this is a hard ceiling, not a slow run.
+### And a bug it provably cannot detect
 
-| Model | States | Edges | `.dot` |
-|---|---|---|---|
-| `Values={v1,v2}`, `SVOTL=2` (as published) | — | — | >1.6 GB, abandoned |
-| `Values={v1}`, `SVOTL=1` | 52,635 | 187,795 | 295 MB |
-| `Values={}`, `SVOTL=1` (view changes only) | 1,582 | 6,211 | 5.8 MB |
+The other side of the comparison, and the more interesting one. Removing
+the *message-retention* fix — so that a `Prepare` or `PrepareOk` arriving
+ahead of its predecessor is dropped instead of held — changes nothing:
 
-The bag is what blows up: `Discard` never removes a key, so `messages`
-grows monotonically and every delivery interleaving is a distinct state.
-**Model-checking-guided testing inherits the model checker's state
-explosion, and then pays for it again in the graph dump.** Any claim about
-coverage has to be read against the bounded model that was actually
-generated, not against the specification.
+```
+passed 42324/42324 paths (509744 steps)
+no divergences
+```
+
+The hand-written tests catch it immediately
+(`a_prepare_that_overtakes_its_predecessor_is_retained_not_dropped`).
+Replay is blind to it, and not by accident. Instrumenting a run:
+
+```
+43,723 steps replayed; max messages ever held in a replica's own
+retention buffer: 0
+```
+
+**Zero.** The driver owns the bag, so it only ever offers a replica a
+message at a point where the path says the action fires — which means the
+guard passes, which means the replica is never asked to hold anything. Its
+retention machinery is bypassed entirely.
+
+This generalises past this one bug, and it is the sharpest limitation of
+model-checking-guided testing as Mocket frames it: **the harness supplies
+the environment the specification models, so the implementation's own
+handling of that environment goes untested.** `messages` is not incidental
+scaffolding — it is the network model, and a real implementation has to
+provide it. A generated suite tests the implementation *given* a correct
+network; it cannot test whether the implementation builds one. Anything the
+spec models as environment — message retention, reordering tolerance,
+duplicate suppression — sits in that blind spot.
+
+A driver could be built to close it, by offering messages in an arbitrary
+order and requiring the replica to buffer what it cannot yet use. That is a
+different and weaker-fidelity oracle, since it no longer replays the
+checker's schedule, and it is exactly the job the hand-written tests are
+doing today. The two approaches are complementary rather than ranked, which
+is the honest conclusion:
+
+| bug class | hand-written | replay |
+|---|---|---|
+| protocol logic under an adversarial schedule (SVC credit) | needs the scenario to be imagined | found in 2 steps, no design |
+| environment handling the spec abstracts away (retention) | found immediately | **provably invisible** |
+
+## Bounding the model
+
+TLC on the spec's published constants (`Values = {v1, v2}`,
+`StartViewOnTimerLimit = 2`) passed **1.6 GB of `state.dot` without
+terminating**. The bag is what explodes: `Discard` never removes a key, so
+`messages` grows monotonically and every delivery interleaving is a
+distinct state.
+
+`generate.sh` bounds the model with a TLA+ state constraint rather than by
+capping the dump:
+
+```tla
+GenerationBound ==
+    /\ Cardinality(DOMAIN messages) <= MaxMessages
+    /\ \A r \in replicas : rep_view_number[r] <= MaxView
+    /\ \A r \in replicas : rep_op_number[r] <= MaxOps
+```
+
+TLC writes breadth-first, so truncating the dump at N bytes would yield a
+*shallow* prefix — every short behaviour and no completed view change
+carrying a non-trivial log. Bounding `|DOMAIN messages|` prunes width
+instead, cutting interleavings while leaving `SendSV`, `ReceiveSV` and
+`SendGetState` reachable. Every generated path stays a complete spec
+behaviour within a bound that fits in one line of prose, which is what a
+coverage claim in the thesis needs. `--max-dot-gb` remains only as a
+safety valve that aborts rather than filling the disk.
+
+The general point stands regardless: **model-checking-guided testing
+inherits the model checker's state explosion, and then pays for it again
+in the graph dump.** Any claim about coverage has to name the bounded
+model that was actually generated, never the specification.
 
 ## What this catches that Mocket does not
 
@@ -263,13 +410,20 @@ would exercise them.
 
 ## Coverage gaps that are properties of the model, not the tooling
 
-`ResendSVC` never appears in the generated suite: no `StartViewChange` is
-ever lost in this bounded run, so `RequiresResend` is never satisfied and
-TLC never generates the edge. No amount of replaying will exercise it. The
-four normal-operation actions (`ReceiveClientRequest`, `ReceivePrepareMsg`,
-`ReceivePrepareOkMsg`, `ExecuteOp`) need `Values` non-empty, which costs
-52,635 states. `tests/replay_test.rs` asserts exactly this gap, so that the
-day a model does cover them, the test notices.
+`ResendSVC` never appears in any generated view-change suite: no
+`StartViewChange` is ever lost in a bounded run, so `RequiresResend` is
+never satisfied and TLC never generates the edge. No amount of replaying
+will exercise it, and the only way to would be a model that drops
+messages. `tests/replay_test.rs` asserts exactly this gap, so the day a
+model covers it, the test notices.
+
+That is the general shape of the thing: **a generated suite covers what the
+bounded model reaches, and nothing else.** With `Values = {}` the four
+normal-operation actions were uncovered and the oracle never compared a log
+entry; with `Values = {v1}` they are covered. Neither fact says anything
+about the tooling — only about which model was generated. This is why every
+row of the results table names its bound, and why the tests assert the gaps
+by name rather than reporting a percentage.
 
 ## Running it
 
@@ -283,3 +437,10 @@ cargo run --release -p vsr-replay --example replay -- /tmp/vc.node /tmp/vc.edge 
 # Or just run the committed 60-path fixture
 cargo test -p vsr-replay
 ```
+
+`generate.sh --help` lists every bounding option. `--max-in-flight` is
+usually the one to reach for: `--max-messages` caps how many distinct
+messages may ever exist, so a long behaviour trips it even when only two
+are in flight at once, whereas `--max-in-flight` caps only simultaneity —
+which is what drives the interleaving count — and lets a behaviour run to
+completion.

@@ -1,18 +1,22 @@
 //! End-to-end replay of Mocket-generated test cases against
 //! `vsr-view-change`.
 //!
-//! The fixture is a 60-path subset of a real run of the pipeline —
-//! `tlc -dump dot,colorize,actionlabels` on `VR_INC_RESEND.tla` bounded to
-//! the pure view-change sub-protocol, then `path_generator.py ReceiveSV` —
-//! chosen to cover all eight view-change actions and to include twelve
-//! paths that reach the `END_ACTION`. `scripts/generate.sh` regenerates the
-//! full 2,743-path suite; see `STRATEGY.md` for why the full model does not
-//! fit through this pipeline at all.
+//! The fixture is a 90-path subset, cut by `scripts/make-fixture.py`, of a
+//! real run of the pipeline: `tlc -dump dot,colorize,actionlabels` on
+//! `VR_INC_RESEND.tla` at `ReplicaCount=3, Values={v1}`, then
+//! `path_generator.py ReceiveSV`. That model is 52,635 states and yields
+//! 42,324 paths / 509,744 steps in full; the subset keeps every action the
+//! full suite covers, including normal operations, so the oracle here
+//! compares real log contents rather than the empty logs of the
+//! view-changes-only model.
+//!
+//! `scripts/generate.sh` regenerates the full suite. See `STRATEGY.md` for
+//! the measured table of what each bound buys.
 
 use std::path::{Path, PathBuf};
 
-use vsr_replay::action::{known_actions, recover};
-use vsr_replay::driver::{abstract_state, run_path, Outcome, World, COMPARED_VARS};
+use vsr_replay::view_change::action::{known_actions, recover};
+use vsr_replay::view_change::driver::{abstract_state, run_path, Outcome, World, COMPARED_VARS};
 use vsr_replay::graph::Graph;
 
 const REPLICA_COUNT: u32 = 3;
@@ -32,8 +36,8 @@ fn load() -> Graph {
 #[test]
 fn the_generated_files_parse() {
     let g = load();
-    assert_eq!(g.paths.len(), 60);
-    assert_eq!(g.states.len(), 106);
+    assert_eq!(g.paths.len(), 90);
+    assert_eq!(g.states.len(), 178);
     assert!(g.paths.iter().all(|p| g.state(&p.start).is_some()));
 }
 
@@ -55,14 +59,15 @@ fn every_action_in_every_path_is_recoverable() {
             prev = &step.to;
         }
     }
-    assert_eq!(recovered, 453);
+    assert_eq!(recovered, 560);
 }
 
-/// The suite exercises every view-change action the recovery table knows
-/// about, except `ResendSVC` — which is not a gap in the table but in the
-/// *model*: no SVC is ever lost in this bounded run, so `ResendSVC`'s guard
-/// `RequiresResend` is never satisfied and TLC never generates the edge.
-/// Worth asserting, so that the day it does appear, this test notices.
+/// The suite exercises every action in the recovery table except
+/// `ResendSVC` — which is not a gap in the table but in the *model*: no
+/// `StartViewChange` is ever lost in this bounded run, so `RequiresResend`
+/// is never satisfied and TLC never generates the edge. No amount of
+/// replaying will reach it. Asserted so that the day a model does cover it,
+/// this test notices.
 #[test]
 fn the_suite_covers_every_action_except_resend_svc() {
     let g = load();
@@ -75,15 +80,8 @@ fn the_suite_covers_every_action_except_resend_svc() {
     missing.sort_unstable();
     assert_eq!(
         missing,
-        vec![
-            "ExecuteOp",
-            "ReceiveClientRequest",
-            "ReceivePrepareMsg",
-            "ReceivePrepareOkMsg",
-            "ResendSVC",
-        ],
-        "the four normal-operation actions need a model with Values non-empty; \
-         ResendSVC needs a model in which a StartViewChange is lost"
+        vec!["ResendSVC"],
+        "ResendSVC needs a model in which a StartViewChange is lost"
     );
 }
 
@@ -119,7 +117,7 @@ fn every_generated_path_replays_without_divergence() {
         g.paths.len(),
         failures[0]
     );
-    assert_eq!(steps, 453);
+    assert_eq!(steps, 560);
 }
 
 /// A path that reaches the `END_ACTION` is a complete scenario; one that
@@ -130,7 +128,7 @@ fn every_generated_path_replays_without_divergence() {
 fn complete_scenarios_and_traversal_prefixes_both_replay() {
     let g = load();
     let complete = g.complete_paths(END_ACTION).count();
-    assert_eq!(complete, 12);
+    assert_eq!(complete, 16);
     assert!(complete < g.paths.len(), "the fixture holds prefixes too");
     for path in g.complete_paths(END_ACTION) {
         assert!(

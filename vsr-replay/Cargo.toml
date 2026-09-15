@@ -7,3 +7,4 @@ description = "Replays Mocket-generated test cases (.node/.edge files derived fr
 
 [dependencies]
 vsr-view-change = { path = "../vsr-view-change" }
+vsr-state-transfer = { path = "../vsr-state-transfer" }

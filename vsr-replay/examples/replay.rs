@@ -1,6 +1,6 @@
 //! Replays every path in a generated .node/.edge pair.
 use std::path::Path;
-use vsr_replay::driver::{run_path, Outcome};
+use vsr_replay::view_change::driver::{run_path, Outcome};
 use vsr_replay::graph::Graph;
 
 fn main() {

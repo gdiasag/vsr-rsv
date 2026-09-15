@@ -16,8 +16,11 @@ Two spec modules are ported, as **siblings** — one crate each:
 
 A third crate, `vsr-replay`, is the testing side: it consumes the
 `.node`/`.edge` test cases Mocket's `path_generator.py` derives from TLC's
-state graph and replays them against `vsr-view-change`, comparing the full
-TLA+ state after every action. See `vsr-replay/STRATEGY.md`.
+state graph and replays them against **both** ports, comparing the full
+TLA+ state after every action. Its `tla` and `graph` modules are shared
+(the same parser reads both specs' output); the action-recovery table and
+abstraction function, which do encode a spec, live in separate
+`view_change/` and `state_transfer/` modules. See `vsr-replay/STRATEGY.md`.
 
 They are not layered, and neither depends on the other. The two specs
 disagree on eleven points beyond state transfer (view-change mode, log
@@ -73,9 +76,17 @@ cargo test -p vsr-replay        # replays the committed 60-path fixture
 cargo doc --no-deps --open      # the mapping commentary reads well as rustdoc
 ```
 
-To regenerate a full test suite from the specification and replay it:
+To regenerate a full test suite from a specification and replay it:
 
 ```
-OUT=/tmp/vc vsr-replay/scripts/generate.sh
+# View changes and normal operations: 52,635 states -> 42,324 paths / 509,744 steps
+vsr-replay/scripts/generate.sh --spec view-change --values '{v1}' --out /tmp/vc
 cargo run --release -p vsr-replay --example replay -- /tmp/vc.node /tmp/vc.edge 3 ReceiveSV
+
+# State transfer, bounded (the message bag is what explodes)
+vsr-replay/scripts/generate.sh --spec state-transfer --values '{v1,v2}' \
+    --max-messages 16 --out /tmp/st
+cargo run --release -p vsr-replay --example replay-st -- /tmp/st.node /tmp/st.edge 3 ReceiveNewState
+
+vsr-replay/scripts/generate.sh --help   # all bounding options
 ```
