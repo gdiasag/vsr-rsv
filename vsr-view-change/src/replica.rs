@@ -260,7 +260,7 @@ impl<Op: Clone> Replica<Op> {
                 source,
             })
         });
-        self.retry_deferred(transport);
+        self.run_to_quiescence(transport);
         true
     }
 
@@ -338,19 +338,26 @@ impl<Op: Clone> Replica<Op> {
         count >= self.majority()
     }
 
-    /// `ExecuteOp`, generalized to advance as far as consecutively
-    /// possible in one call (the spec relies on the checker re-firing the
-    /// single-step action repeatedly; a real call site should just get
-    /// everything that's ready at once). Returns the newly committed
-    /// entries in order, for the caller to apply to application state.
+    /// `ExecuteOp`, exactly once: commits at most a single op and returns
+    /// the entry, mirroring the spec's one-op-per-firing action. Replay
+    /// drives this directly, so that each committed op is its own state.
+    pub fn step_execute_op(&mut self) -> Option<LogEntry<Op>> {
+        if !self.is_primary() || self.status != Status::Normal {
+            return None;
+        }
+        if self.commit_number >= self.op_number || !self.is_committed(self.commit_number + 1) {
+            return None;
+        }
+        self.commit_number += 1;
+        Some(self.log[(self.commit_number - 1) as usize].clone())
+    }
+
+    /// `ExecuteOp` to a fixed point: the convenience a production caller
+    /// wants (everything that is ready, in order), built out of repeated
+    /// [`Self::step_execute_op`].
     pub fn advance_commit(&mut self) -> Committed<Op> {
         let mut committed = Vec::new();
-        if !self.is_primary() || self.status != Status::Normal {
-            return committed;
-        }
-        while self.commit_number < self.op_number && self.is_committed(self.commit_number + 1) {
-            self.commit_number += 1;
-            let entry = self.log[(self.commit_number - 1) as usize].clone();
+        while let Some(entry) = self.step_execute_op() {
             committed.push(entry);
         }
         committed
@@ -395,7 +402,7 @@ impl<Op: Clone> Replica<Op> {
         }
         self.enter_view_change(self.view_number + 1);
         self.broadcast_svc(transport);
-        self.retry_deferred(transport);
+        self.run_to_quiescence(transport);
         true
     }
 
@@ -443,13 +450,11 @@ impl<Op: Clone> Replica<Op> {
                 self.svc_received.insert(m.source);
             }
             self.broadcast_svc(transport);
-            self.maybe_send_dvc(transport);
             return Delivery::Consumed;
         }
         if m.view_number == self.view_number && self.status == Status::ViewChange {
             // ReceiveMatchingSVC
             self.svc_received.insert(m.source);
-            self.maybe_send_dvc(transport);
             return Delivery::Consumed;
         }
         Delivery::Retained
@@ -482,16 +487,22 @@ impl<Op: Clone> Replica<Op> {
     }
 
     /// `SendDVC`, split out so it can be invoked opportunistically right
-    /// after `svc_received` changes (the spec instead lets the checker
-    /// pick when to fire this once its guard holds — here we just check
-    /// eagerly, which is equivalent for a guard that, once true, stays
-    /// true until consumed).
-    fn maybe_send_dvc(&mut self, transport: &mut impl Transport<Message<Op>>) {
+    /// exactly as the spec's `Next` presents it: one enabled disjunct the
+    /// caller chooses to fire. Returns whether it fired.
+    ///
+    /// This is deliberately *not* invoked from the `StartViewChange`
+    /// handler. `SendDVC` is its own disjunct of `Next`, with its own
+    /// state between it and `ReceiveMatchingSVC`, and a generated test
+    /// path names it as its own step — folding it into the handler would
+    /// make the implementation skip a state the spec passes through.
+    /// [`Self::run_to_quiescence`] is where a production caller gets the
+    /// old eager behavior back.
+    pub fn step_send_dvc(&mut self, transport: &mut impl Transport<Message<Op>>) -> bool {
         if self.status != Status::ViewChange || self.sent_dvc {
-            return;
+            return false;
         }
         if (self.svc_received.len() as u32) < self.quorum_f() {
-            return;
+            return false;
         }
         self.sent_dvc = true;
         let msg = DoViewChangeMsg {
@@ -507,11 +518,13 @@ impl<Op: Clone> Replica<Op> {
             // SendAsReceived(msg) followed by UpdateDVCsTracker: the
             // primary is its own destination, so it processes the DVC
             // immediately rather than round-tripping through the network.
+            // Both are part of the single `SendDVC` action; `SendSV` is a
+            // separate disjunct and is *not* fired here.
             self.record_dvc(msg);
-            self.maybe_send_sv(transport);
         } else {
             transport.send(primary, Message::DoViewChange(msg));
         }
+        true
     }
 
     /// `UpdateDVCsTracker(r, m, view_number)`, restricted to the
@@ -547,13 +560,11 @@ impl<Op: Clone> Replica<Op> {
             self.enter_view_change(self.view_number + 1);
             self.record_dvc(m.clone());
             self.broadcast_svc(transport);
-            self.maybe_send_sv(transport);
             return Delivery::Consumed;
         }
         if m.view_number == self.view_number {
             // ReceiveMatchingDVC
             self.record_dvc(m.clone());
-            self.maybe_send_sv(transport);
             return Delivery::Consumed;
         }
         Delivery::Retained
@@ -584,17 +595,18 @@ impl<Op: Clone> Replica<Op> {
         Some((new_view, new_log, new_op, new_commit))
     }
 
-    /// `SendSV`, split out so it can be invoked opportunistically after
-    /// `recv_dvc` changes (same rationale as `maybe_send_dvc`).
-    fn maybe_send_sv(&mut self, transport: &mut impl Transport<Message<Op>>) {
+    /// `SendSV`, as an explicit single-action step. Same rationale as
+    /// [`Self::step_send_dvc`]: it is its own disjunct of `Next`, so the
+    /// `DoViewChange` handler does not fire it. Returns whether it fired.
+    pub fn step_send_sv(&mut self, transport: &mut impl Transport<Message<Op>>) -> bool {
         if self.status != Status::ViewChange || self.sent_sv {
-            return;
+            return false;
         }
         if (self.valid_dvcs().count() as u32) < self.majority() {
-            return;
+            return false;
         }
         let Some((new_view, new_log, new_op, new_commit)) = self.compute_sv_state() else {
-            return;
+            return false;
         };
 
         self.status = Status::Normal;
@@ -617,6 +629,7 @@ impl<Op: Clone> Replica<Op> {
                 source,
             })
         });
+        true
     }
 
     /// `ReceiveSV`.
@@ -713,43 +726,71 @@ impl<Op: Clone> Replica<Op> {
         });
     }
 
-    /// Re-offers every deferred message until nothing further changes,
-    /// modeling the bag continuously re-presenting undelivered entries as
-    /// guards become satisfiable.
+    /// Re-offers deferred messages, firing **at most one** receive action,
+    /// and reports whether one fired. This is the single-step form: a
+    /// deferred message becoming deliverable *is* an ordinary receive
+    /// action in the spec (`ReceivePrepareMsg` and friends deliver a bag
+    /// entry whose guard has finally become true), so it must be its own
+    /// step and its own state.
+    pub fn step_retry_deferred(&mut self, transport: &mut impl Transport<Message<Op>>) -> bool {
+        self.prune_deferred();
+        for i in 0..self.deferred.len() {
+            let msg = self.deferred[i].clone();
+            if let Delivery::Consumed = self.try_deliver(transport, &msg) {
+                self.deferred.remove(i);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Offers one message to the state machine, firing **at most one**
+    /// receive action; retains it if no action was enabled and
+    /// [`Self::is_deferrable`] shows it could still become enabled.
+    /// Returns whether an action fired.
     ///
-    /// Termination: a pass that changes nothing returns, and every other
-    /// pass consumes at least one deferred message — a finite resource,
-    /// since `try_deliver` never adds to `deferred`.
-    fn retry_deferred(&mut self, transport: &mut impl Transport<Message<Op>>) {
-        loop {
-            self.prune_deferred();
-            if self.deferred.is_empty() {
-                return;
-            }
-            let pending = std::mem::take(&mut self.deferred);
-            let mut retained = Vec::with_capacity(pending.len());
-            let mut progressed = false;
-
-            for msg in pending {
-                match self.try_deliver(transport, &msg) {
-                    Delivery::Consumed => progressed = true,
-                    Delivery::Retained => retained.push(msg),
+    /// This is the replay entry point: exactly one disjunct of `Next`, so
+    /// one generated path step maps to one call. Production callers want
+    /// [`Self::handle_message`], which adds the follow-on steps.
+    pub fn step_deliver(
+        &mut self,
+        transport: &mut impl Transport<Message<Op>>,
+        msg: Message<Op>,
+    ) -> bool {
+        match self.try_deliver(transport, &msg) {
+            Delivery::Consumed => true,
+            Delivery::Retained => {
+                if self.is_deferrable(&msg) {
+                    self.deferred.push(msg);
                 }
+                false
             }
+        }
+    }
 
-            // `try_deliver` never defers, so `self.deferred` is still empty.
-            retained.append(&mut self.deferred);
-            self.deferred = retained;
-
+    /// Fires every locally-enabled step repeatedly until none is: the
+    /// "run to local quiescence" behavior a production caller wants, and
+    /// the place where the eagerness removed from the message handlers now
+    /// lives. Replay uses the `step_*` methods instead, one at a time.
+    ///
+    /// `ExecuteOp` is deliberately excluded, as in the spec it is not a
+    /// consequence of receiving anything; callers drive
+    /// [`Self::advance_commit`] from their own loop.
+    pub fn run_to_quiescence(&mut self, transport: &mut impl Transport<Message<Op>>) {
+        loop {
+            let progressed = self.step_send_dvc(transport)
+                | self.step_send_sv(transport)
+                | self.step_retry_deferred(transport);
             if !progressed {
                 return;
             }
         }
     }
 
-    /// The single entry point for an incoming network message: covers every
-    /// message-triggered action (`ReceivePrepareMsg`,
-    /// `ReceivePrepareOkMsg`, `Receive*SVC`, `Receive*DVC`, `ReceiveSV`).
+    /// The production entry point for an incoming network message: covers
+    /// every message-triggered action (`ReceivePrepareMsg`,
+    /// `ReceivePrepareOkMsg`, `Receive*SVC`, `Receive*DVC`, `ReceiveSV`),
+    /// then runs the resulting local steps to quiescence.
     ///
     /// A message no action is enabled for is retained rather than dropped,
     /// when the table on [`Self::is_deferrable`] shows it could still
@@ -764,19 +805,19 @@ impl<Op: Clone> Replica<Op> {
     /// intentionally not folded in here — callers invoke them from their
     /// own timer/poll loop.
     pub fn handle_message(&mut self, transport: &mut impl Transport<Message<Op>>, msg: Message<Op>) {
-        match self.try_deliver(transport, &msg) {
-            Delivery::Consumed => {}
-            Delivery::Retained => {
-                if self.is_deferrable(&msg) {
-                    self.deferred.push(msg);
-                }
-            }
-        }
-        self.retry_deferred(transport);
+        self.step_deliver(transport, msg);
+        self.run_to_quiescence(transport);
     }
 
-    /// Number of messages currently retained as undelivered. Exposed for
-    /// tests and operational visibility into the bag-retention model.
+    /// The messages currently retained as undelivered — this replica's
+    /// slice of the spec's `messages` bag. Exposed so a replay driver can
+    /// pick which retained message a path step refers to, and so tests can
+    /// assert on retention directly.
+    pub fn deferred(&self) -> &[Message<Op>] {
+        &self.deferred
+    }
+
+    /// Number of messages currently retained as undelivered.
     pub fn deferred_len(&self) -> usize {
         self.deferred.len()
     }
