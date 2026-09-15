@@ -1,13 +1,23 @@
 //! End-to-end replay of Mocket-generated test cases against
 //! `vsr-state-transfer`.
 //!
-//! The fixture is cut by `scripts/make-fixture.py` out of a real run of the
-//! pipeline on `VR_STATE_TRANSFER.tla`. That spec's interesting action,
-//! `SendGetState`, needs a replica to miss at least two operations and then
-//! see a `Prepare` from a higher view, so the model has to carry real
-//! operations *and* complete a view change — which makes it the most
-//! expensive of the three models in `STRATEGY.md`, and the reason its
-//! generation is bounded by `--max-messages`.
+//! The fixture is a 90-path subset, cut by `scripts/make-fixture.py`, of a
+//! real run of the pipeline on `VR_STATE_TRANSFER.tla` at
+//! `ReplicaCount=3, Values={v1,v2}`, bounded by `--max-in-flight 7
+//! --max-messages 16`. The full suite is 315,294 states / 698,777 paths /
+//! 10,688,628 steps.
+//!
+//! Those bounds are not arbitrary. `SendGetState` needs a replica to be at
+//! least two operations behind *and* to see a `Prepare` from a higher
+//! view, so one replica has to sit out an entire view change — and every
+//! message broadcast to it and never delivered stays permanently in
+//! flight. Below an in-flight bound of six the branch is pruned before the
+//! gap can open, and the sub-protocol is unreachable no matter how many
+//! paths are generated. `STRATEGY.md` has the measurements.
+//!
+//! `make-fixture.py` orders candidate paths rarest-action-first, which is
+//! why a subset this small still carries all sixteen complete transfers it
+//! was asked for.
 
 use std::path::{Path, PathBuf};
 
@@ -33,7 +43,9 @@ fn load() -> Graph {
 #[test]
 fn the_generated_files_parse() {
     let g = load();
-    assert!(!g.paths.is_empty());
+    assert_eq!(g.paths.len(), 90);
+    assert_eq!(g.states.len(), 150);
+    assert_eq!(g.paths.iter().map(|p| p.len()).sum::<usize>(), 537);
     assert!(g.paths.iter().all(|p| g.state(&p.start).is_some()));
 }
 
@@ -72,10 +84,12 @@ fn the_suite_reaches_the_state_transfer_sub_protocol() {
     }
 }
 
-/// Which actions the suite does *not* reach, and why. Asserted so a gap
-/// stays visible instead of being mistaken for coverage.
+/// Every action in the recovery table is exercised — there is no
+/// `ResendSVC` in this spec to leave uncovered, so unlike the view-change
+/// fixture this one has no gap at all. Asserted so that a future model
+/// that quietly stops covering something is noticed.
 #[test]
-fn uncovered_actions_are_named_not_hidden() {
+fn no_action_is_left_uncovered() {
     let g = load();
     let covered = g.action_coverage();
     let mut missing: Vec<&str> = known_actions()
@@ -84,10 +98,7 @@ fn uncovered_actions_are_named_not_hidden() {
         .filter(|a| !covered.contains_key(a))
         .collect();
     missing.sort_unstable();
-    assert!(
-        missing.is_empty() || missing == vec!["ReceiveHigherDVC"],
-        "unexpected coverage gap: {missing:?}"
-    );
+    assert!(missing.is_empty(), "coverage gap: {missing:?}");
 }
 
 /// The abstraction function must reproduce `Init` exactly.
@@ -130,8 +141,9 @@ fn every_generated_path_replays_without_divergence() {
 fn complete_transfers_replay() {
     let g = load();
     let complete: Vec<_> = g.complete_paths(END_ACTION).collect();
-    assert!(
-        !complete.is_empty(),
+    assert_eq!(
+        complete.len(),
+        16,
         "no path completes a state transfer, so the END_ACTION was never reached"
     );
     for path in complete {

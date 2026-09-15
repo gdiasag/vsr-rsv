@@ -300,26 +300,45 @@ pub fn recover(
                 )));
             }
             // The trigger is the Prepare the action reacted to but did not
-            // discard: a higher view, with a gap of more than one op.
+            // discard. It has to satisfy `SendGetState`'s whole guard, not
+            // just the view — in particular `m.op_number > rep_op_number[r]
+            // + 1`, the gap of more than one operation. Without that
+            // conjunct this could pick a Prepare that is merely the next
+            // one, which the implementation would route to
+            // `ReceivePrepareMsg` instead and the driver would then report
+            // as a spurious "action not enabled".
+            //
+            // Several Prepares may qualify at once; any of them is a
+            // faithful trigger, because the action's effect does not depend
+            // on which (the `GetState` carries the view and the requester's
+            // own commit number, never anything from the trigger).
             let view = field_u64(sent, "view_number", action_name)?;
+            let own_op = before
+                .get("rep_op_number")
+                .and_then(TlaValue::as_replica_function)
+                .and_then(|f| f.get(&replica).and_then(|v| v.as_int()))
+                .ok_or_else(|| err("rep_op_number is not a per-replica function".into()))?;
             let trigger = before
                 .get("messages")
                 .and_then(TlaValue::as_bag)
                 .and_then(|bag| {
                     bag.into_iter()
                         .filter(|(m, count)| {
+                            let f = |n: &str| m.field(n).and_then(TlaValue::as_int);
                             *count > 0
                                 && m.field("type").and_then(TlaValue::as_name) == Some("PrepareMsg")
-                                && m.field("dest").and_then(TlaValue::as_int) == Some(replica as i64)
-                                && m.field("view_number").and_then(TlaValue::as_int) == Some(view as i64)
+                                && f("dest") == Some(replica as i64)
+                                && f("view_number") == Some(view as i64)
+                                && f("op_number").is_some_and(|op| op > own_op + 1)
                         })
                         .map(|(m, _)| m)
                         .next()
                 })
                 .ok_or_else(|| {
                     err(format!(
-                        "no undelivered Prepare for view {view} addressed to r{replica} \
-                         could have triggered this"
+                        "no undelivered Prepare for view {view}, addressed to r{replica}, \
+                         with an op number past {} could have triggered this",
+                        own_op + 1
                     ))
                 })?;
             Ok(SpecAction::SendGetState {

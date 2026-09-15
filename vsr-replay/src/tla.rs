@@ -42,7 +42,7 @@
 //! entries. A membership-based diff (which is what Mocket's
 //! `findConsumedMessage` does) would see no change at all across a
 //! `ReceiveMatchingSVC`. Counts are therefore preserved here, and
-//! [`crate::action`] diffs on them.
+//! the per-spec `action` modules diff on them.
 //!
 //! [`GraphImpl.readState`]: https://github.com/Disaster-Tolerance/Mocket
 

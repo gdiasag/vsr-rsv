@@ -4,7 +4,8 @@
 //! # The formats
 //!
 //! `path_generator.py` emits exactly two files, and both are trivially
-//! shaped — all the difficulty is in what they *omit* (see [`crate::action`]).
+//! shaped — all the difficulty is in what they *omit* (see
+//! [`crate::view_change::action`] and [`crate::state_transfer::action`]).
 //!
 //! **`.node`** — one line per state in the graph:
 //!
@@ -62,7 +63,7 @@ pub type StateId = String;
 /// says the spec is in after it.
 ///
 /// The action name is all TLC's dot dump carries — no parameters. See
-/// [`crate::action`] for how the rest is recovered.
+/// the per-spec `action` modules for how the rest is recovered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub action: String,

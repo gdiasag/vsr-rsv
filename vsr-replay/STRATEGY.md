@@ -265,16 +265,54 @@ precondition for comparing one suite against another at all.
 Every row below was generated and replayed end to end. `ReplicaCount = 3`
 throughout; `SVOTL` is `StartViewOnTimerLimit`.
 
-| model | states | .dot | paths | steps | complete | generate | replay |
-|---|---|---|---|---|---|---|---|
-| VC, `Values={}`, SVOTL=1 | 1,582 | 5.6 MB | 2,743 | 23,808 | 470 (17%) | 6 s | <1 s |
-| VC, `Values={v1}`, SVOTL=1 | 52,635 | 282 MB | 42,324 | **509,744** | 7,520 (18%) | 59 s | 19 s |
+| model | states | .dot | paths | steps | complete | generate |
+|---|---|---|---|---|---|---|
+| VC, `Values={}`, SVOTL=1 | 1,582 | 5.6 MB | 2,743 | 23,808 | 470 (17%) | 6 s |
+| VC, `Values={v1}`, SVOTL=1 | 52,635 | 282 MB | 42,324 | **509,744** | 7,520 (18%) | 59 s |
+| ST, `Values={v1,v2}`, SVOTL=1, in-flight ≤ 4 | 139,203 | 746 MB | 178,510 | 3,595,023 | **0** | 150 s |
+| ST, `Values={v1,v2}`, SVOTL=1, in-flight ≤ 7, ≤ 16 msgs | 315,294 | 1.6 GB | 698,777 | **10,688,628** | 156 | 432 s |
 
-**All paths in both replay with no divergence.** The second row is the one
-that matters: it covers normal operations as well as view changes, so
-`ReceiveClientRequest`, `ReceivePrepareMsg`, `ReceivePrepareOkMsg` and
-`ExecuteOp` are exercised and the oracle compares real log contents rather
-than the empty logs of the first row.
+**Every path in every row replays with no divergence** — including all
+698,777 state-transfer paths and their 10,688,628 steps, which took 7
+minutes and peaked at 10 GB. The second row is the one that matters there: it covers normal
+operations as well as view changes, so `ReceiveClientRequest`,
+`ReceivePrepareMsg`, `ReceivePrepareOkMsg` and `ExecuteOp` are exercised
+and the oracle compares real log contents rather than the empty logs of
+the first row.
+
+### The bound that controls state explosion is the one that suppresses the behaviour under test
+
+The third row is a result of a different kind. 3.6 million generated
+steps, and **`SendGetState`, `ReceiveGetState` and `ReceiveNewState`
+appear in none of them** — the state transfer sub-protocol, the entire
+point of that specification, is not reached.
+
+The reason is specific, and it is a property of the bound rather than of
+the protocol. `SendGetState` requires a replica to be at least two
+operations behind *and* to see a `Prepare` from a higher view, so one
+replica has to sit out an entire view change while operations accumulate.
+Every message broadcast to that replica and never delivered stays
+permanently in flight: the `Prepare` it missed, two `StartViewChange`s,
+the `StartView`, the next view's `Prepare`. That is five held messages
+before the `GetState` itself, so the scenario cannot happen below an
+in-flight high-water mark of six. A bound of four prunes the branch before
+the gap can open.
+
+Raising it to seven reaches state transfer — the fourth row — and covers
+**all fifteen actions**, `SendGetState` (652), `ReceiveGetState` (422) and
+`ReceiveNewState` (156) among them. But the graph is 2.3× the states and
+3× the steps for it, and the run needs 4.7 GB in `path_generator.py`
+against 17 GB of RAM. So the lever that best controls state explosion is
+also the one that suppresses the behaviour under test, and the threshold
+is sharp rather than gradual: at four, no amount of generation reaches the
+sub-protocol; at seven, 0.006% of steps do.
+
+That last number is worth sitting with. Ten million generated steps, and
+the sub-protocol the specification exists to describe accounts for 1,230
+of them. Edge coverage spends its budget where the graph is widest, not
+where the protocol is most interesting, and there is nothing in the method
+that steers it otherwise. A coverage number from a bounded model says as
+much about the bound as about the implementation.
 
 Peak memory for the second row was 2.9 GB, essentially all of it
 `path_generator.py` holding the graph in networkx — TLC itself is
@@ -356,7 +394,31 @@ is the honest conclusion:
 | bug class | hand-written | replay |
 |---|---|---|
 | protocol logic under an adversarial schedule (SVC credit) | needs the scenario to be imagined | found in 2 steps, no design |
+| a variable no invariant constrains (`rep_last_normal_view`) | missed unless someone asserts on it | found, named, localised |
 | environment handling the spec abstracts away (retention) | found immediately | **provably invisible** |
+
+### A third case: state the invariants do not constrain
+
+Dropping the `rep_last_normal_view` assignment from
+`vsr-state-transfer`'s `ReceiveNewState`:
+
+```
+16 of 90 paths diverged; first:
+path 0 step 15 (ReceiveNewState(r3) consuming NewState from r1):
+rep_last_normal_view diverged
+    spec: <<2, 2, 2>>
+    impl: <<2, 2, 1>>
+```
+
+Sixteen paths — exactly the sixteen that complete a transfer. What makes
+this case interesting is that `rep_last_normal_view` appears in **none** of
+the spec's three invariants (`AcknowledgedWritesExistOnMajority`,
+`NoLogDivergence`, `CommitNumberNeverHigherThanOpNumber`). TLC would not
+flag it; a hand-written test that checks the declared invariants would not
+either. It is caught here only because the oracle compares the whole state
+rather than a chosen predicate over it — which is the concrete argument for
+full-state comparison over the annotated-variable comparison Mocket's
+instrumentation can manage.
 
 ## Bounding the model
 
@@ -428,14 +490,22 @@ by name rather than reporting a percentage.
 ## Running it
 
 ```bash
-# Regenerate the full suite (needs TLC + Mocket's path_generator.py)
-OUT=/tmp/vc vsr-replay/scripts/generate.sh
+# View changes and normal operations
+scripts/generate.sh --spec view-change --values '{v1}' --out /tmp/vc
+cargo run --release -p vsr-replay --example replay -- \
+    /tmp/vc.node /tmp/vc.edge 3 ReceiveSV
 
-# Replay it
-cargo run --release -p vsr-replay --example replay -- /tmp/vc.node /tmp/vc.edge 3 ReceiveSV
+# State transfer, bounded so that the sub-protocol is still reachable
+scripts/generate.sh --spec state-transfer --values '{v1,v2}' \
+    --max-in-flight 7 --max-messages 16 --out /tmp/st
+cargo run --release -p vsr-replay --example replay-st -- \
+    /tmp/st.node /tmp/st.edge 3 ReceiveNewState
 
-# Or just run the committed 60-path fixture
+# Or just replay the committed fixtures
 cargo test -p vsr-replay
+
+# Cut a new fixture out of a generated suite
+scripts/make-fixture.py /tmp/vc tests/fixtures/view_change ReceiveSV 90 16
 ```
 
 `generate.sh --help` lists every bounding option. `--max-in-flight` is

@@ -72,7 +72,7 @@ at their point of use:
 cargo test                      # all three crates
 cargo test -p vsr-view-change
 cargo test -p vsr-state-transfer
-cargo test -p vsr-replay        # replays the committed 60-path fixture
+cargo test -p vsr-replay        # replays the committed fixtures
 cargo doc --no-deps --open      # the mapping commentary reads well as rustdoc
 ```
 
