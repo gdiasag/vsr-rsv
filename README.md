@@ -23,7 +23,7 @@ adversarial delivery schedules — reordering, duplication, withheld
 messages, a paused minority — and checks everything the specification
 declares: the safety invariants after every step, and both liveness
 properties once the network heals. Failures shrink by delta debugging to a
-minimal message sequence. 20,000 seeds sweep in about two seconds.
+minimal message sequence. 20,000 seeds sweep in under half a second.
 
 `vsr-replay` is the model-generated side: it consumes the
 `.node`/`.edge` test cases Mocket's `path_generator.py` derives from TLC's

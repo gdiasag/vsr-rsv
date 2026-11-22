@@ -31,11 +31,11 @@ was injected is exact rather than described.
 |---|---|---|---|
 | `vc-svc-credit` | **caught** — 36,987 of 42,324 paths | **caught** — 4,923/20,000 seeds, first at 13, **1 step** | caught |
 | `vc-retention` | *missed* | **caught** — 1/20,000 seeds, first at 9753, 9 steps | caught |
-| `st-last-normal-view` | **caught** — 16 of 90 fixture paths | *missed* | *missed* |
+| `st-last-normal-view` | **caught** — 156 of 698,777 paths (16 of the 90 fixture paths) | *missed* | *missed* |
 | `st-newstate-splice` | *missed* | *missed* | *missed* |
 
 Control, with no bug injected: every arm reports nothing. The adversarial
-arm sweeps 20,000 seeds per target in about two seconds.
+arm sweeps 20,000 seeds per target in under half a second.
 
 ## What each row says
 
@@ -187,6 +187,43 @@ does.
 The port previously carried two extra guards on `poll_resend_svc` that the
 spec's `ResendSVC` does not have; those are now removed for fidelity, and
 they were not the cause.
+
+## A defect no patch injected: a duplicated `StartView`
+
+Sweeping 1,000,000 seeds instead of 20,000 makes the **unmodified**
+view-change port fail on two seeds:
+
+```sh
+cargo run --release -q -p vsr-schedule --example soak -- view-change 0 1000000
+cargo run --release -q -p vsr-schedule --example soak -- view-change 142963 142964
+cargo run --release -q -p vsr-schedule --example soak -- view-change 329148 329149
+```
+
+| seed | violation | minimal schedule |
+|---|---|---|
+| 142963 | `OpEventuallyAllOrNothing` | 15 steps |
+| 329148 | `AcknowledgedWritesExistOnMajority` (safety) | 16 steps |
+
+Both duplicate a `StartView` that reaches a backup already `Normal` in
+that view. `VR_INC_RESEND`'s `ReceiveSV` is enabled for any
+`m.view_number >= View(r)`, so the backup reverts to the older log in the
+message; the port transcribes that guard. The spec never duplicates a
+message, so the guard is safe there and replay cannot see the problem.
+`VR_STATE_TRANSFER` guards `ReceiveSV` with "same view only while
+`ViewChange`, or a higher view", and `vsr-state-transfer` copies it; its
+control is clean over the same million seeds.
+
+`experiments/startview-guard.patch` adopts that guard in
+`vsr-view-change`. With it applied (`git apply experiments/startview-guard.patch`):
+
+- the view-change control fails on 0 of 1,000,000 seeds;
+- `vc-svc-credit` fails on 244,955 seeds and `vc-retention` on 117, with
+  the same first seeds (13 and 9753) and minimal schedules (1 and 9 steps)
+  as at 20,000 seeds;
+- the port's scenario tests and the replay fixtures still pass.
+
+The patch is kept out of the port so that the matrix above still describes
+the implementation the paper replays.
 
 ## Conclusion
 

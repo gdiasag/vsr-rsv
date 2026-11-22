@@ -1,0 +1,18 @@
+diff --git a/vsr-view-change/src/replica.rs b/vsr-view-change/src/replica.rs
+index b6d7426..0058e67 100644
+--- a/vsr-view-change/src/replica.rs
++++ b/vsr-view-change/src/replica.rs
+@@ -676,6 +676,13 @@ impl<Op: Clone> Replica<Op> {
+         if m.view_number < self.view_number {
+             return Delivery::Retained;
+         }
++        // VR_STATE_TRANSFER's ReceiveSV guard: a StartView for the current view
++        // applies only while in ViewChange. VR_INC_RESEND accepts it in Normal
++        // too, which is safe only because the spec never duplicates a message;
++        // a duplicated StartView would otherwise revert an accepted operation.
++        if m.view_number == self.view_number && self.status == Status::Normal {
++            return Delivery::Consumed;
++        }
+         let old_commit_number = self.commit_number; // read before overwriting, per spec's unprimed RHS
+ 
+         self.status = Status::Normal;
